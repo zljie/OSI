@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.optimizer.scope import traverse_scope
 
 from ossie.models import OssieDataset, OssieDialect, OssieDocument, OssieExpression
 
@@ -172,16 +173,38 @@ def expand(sql: str, catalog: Catalog) -> str:
         if view is not None:
             alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
             table.replace(exp.Subquery(this=_parse(view), alias=alias))
-    ctes = {cte.alias_or_name.lower(): cte.this for cte in tree.find_all(exp.CTE)}
-    # Expand each SELECT after the SELECTs within it, so that the
-    # measures of its subqueries and CTEs are known.
+    # Expand each SELECT after its subqueries and preceding CTEs, so
+    # their measures are known. Resolve CTEs separately for each scope.
     outputs: dict[int, Measures] = {}
-    for select in reversed(list(tree.find_all(exp.Select))):
-        outputs[id(select)] = _expand_select(select, catalog, ctes, outputs)
+    for scope in traverse_scope(tree):
+        select = scope.expression
+        if isinstance(select, exp.Select):
+            outputs[id(select)] = _expand_select(select, catalog, _visible_ctes(select), outputs)
     for node in tree.walk():
         if _measure_ref(node) is not None:
             raise ValueError(f"cannot evaluate {node.sql(dialect=Sql)}")
     return tree.sql(dialect=Sql, pretty=True)
+
+
+def _visible_ctes(node: exp.Expression) -> dict[str, exp.Expression]:
+    """Return the CTEs visible at a node, with inner definitions taking precedence.
+
+    A WITH body sees every CTE, but a CTE definition sees only preceding
+    definitions, and itself if the WITH is recursive.
+    """
+    ctes: dict[str, exp.Expression] = {}
+    child = None
+    while node is not None:
+        with_ = node if isinstance(node, exp.With) else node.args.get("with_")
+        if with_ is not None and child is not with_:
+            for cte in with_.expressions:
+                if cte is child and not with_.recursive:
+                    break
+                ctes.setdefault(cte.alias_or_name.lower(), cte.this)
+                if cte is child:
+                    break
+        child, node = node, node.parent
+    return ctes
 
 
 def _parse(sql: str) -> exp.Expression:

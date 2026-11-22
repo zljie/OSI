@@ -1,0 +1,67 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# CTE measures are resolved in their own scope and in dependency order.
+# No catalog views are registered in this script.
+create table raw_t(x integer);
+insert into raw_t values (1), (2);
+modelInline("m", {_|
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: t
+    source: raw_t
+    metrics:
+      - name: sum_x
+        expression: {sql: SUM(x)}
+      - name: max_x
+        expression: {sql: MAX(x)}
+|_});
+
+# A nested CTE can use the same name with a different measure. Its MAX
+# must not replace the enclosing CTE's SUM. Identifier case is ignored.
+with v as (select sum_x as s from m.t)
+select agg(s) as outer_sum,
+  (with V as (select max_x as s from m.t)
+   select agg(s) from v) as inner_max
+from v;
++-----------+-----------+
+| outer_sum | inner_max |
++-----------+-----------+
+|         3 |         2 |
++-----------+-----------+
+
+# Each CTE must be expanded before a later CTE consumes its measures.
+with a as (select sum_x from m.t),
+  b as (select sum_x from a)
+select agg(sum_x) as total from b;
++-------+
+| total |
++-------+
+|     3 |
++-------+
+
+# A subquery inherits the enclosing CTE when it does not redefine it.
+with v as (select sum_x as s from m.t)
+select (select agg(s) from v) as total;
++-------+
+| total |
++-------+
+|     3 |
++-------+
+
+# End cte_measure_scope.ost
