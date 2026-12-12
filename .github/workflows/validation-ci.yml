@@ -126,3 +126,8 @@ jobs:
           uv run validation/validate.py examples/people.ontology.yaml --schema ontology/ontology.json
           uv run validation/validate.py examples/people.semantic_model.yaml
           uv run validation/validate.py examples/people.mapping.yaml --schema ontology/mapping.json
+
+      - name: Validate draft Actions examples
+        run: |
+          uv run validation/validate.py examples/people.actions.yaml examples/people_hr.actions.yaml --schema core-spec/actions.json
+          uv run validation/validate.py examples/people.binding.hr_saas.yaml examples/people_hr.binding.hr_db_prod.yaml --schema core-spec/binding.json

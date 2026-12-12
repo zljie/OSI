@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../core-spec/binding.json
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
+# people_hr.binding.hr_db_prod.yaml: binds the model-hosted actions to stored procedures
+# Draft: actions are not part of 0.3.0.dev0.
+
+version: "0.3.0.dev0"
+name: hr_db_prod
+actions_ref:
+  name: people_hr_actions
+  iri: ./people_hr.actions.yaml
+actions:
+  - name: RecordEmployeeExit
+    target:
+      sql:
+        dialect: POSTGRES
+        statements:
+          - "CALL people.record_employee_exit(@employee_id, @exit_date, @regrettable)"
+  - name: ReinstateEmployee
+    target:
+      sql:
+        dialect: POSTGRES
+        statements:
+          - "CALL people.reinstate_employee(@employee_id)"

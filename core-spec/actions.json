@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/apache/ossie/core-spec/actions.json",
+  "title": "Apache Ossie Actions Specification",
+  "description": "JSON Schema for validating an Apache Ossie actions document: write operations and the named rules they expect to hold, hosted on exactly one semantic model or ontology (actions.md). Draft: not part of 0.3.0.dev0.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "0.3.0.dev0",
+      "description": "Ossie specification version"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique name of this actions document"
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable description"
+    },
+    "semantic_model_ref": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/ontology/mapping.json#/$defs/DocumentReference",
+      "description": "Reference to the semantic model that hosts these actions"
+    },
+    "ontology_ref": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/ontology/mapping.json#/$defs/DocumentReference",
+      "description": "Reference to the ontology that hosts these actions"
+    },
+    "constraints": {
+      "type": "array",
+      "description": "Named business rules that actions list as preconditions (actions.md section 3)"
+    },
+    "actions": {
+      "type": "array",
+      "description": "Write operations (actions.md section 2)"
+    },
+    "nonportable_extensions": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/SemanticModel/properties/nonportable_extensions"
+    }
+  },
+  "required": ["version", "name", "actions"],
+  "$comment": "Exactly one of semantic_model_ref and ontology_ref is required (check A1). The validator reports a document with both or neither, since a schema error here would list the whole document. The keys of each action and constraint follow that host (check A4).",
+  "allOf": [
+    {
+      "if": { "required": ["ontology_ref"], "not": { "required": ["semantic_model_ref"] } },
+      "then": {
+        "properties": {
+          "constraints": { "items": { "$ref": "#/$defs/OntologyConstraint" } },
+          "actions": { "items": { "$ref": "#/$defs/OntologyAction" } }
+        }
+      }
+    },
+    {
+      "if": { "required": ["semantic_model_ref"], "not": { "required": ["ontology_ref"] } },
+      "then": {
+        "properties": {
+          "constraints": { "items": { "$ref": "#/$defs/ModelConstraint" } },
+          "actions": { "items": { "$ref": "#/$defs/ModelAction" } }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+    },
+    "NonportableExtensions": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/SemanticModel/properties/nonportable_extensions"
+    },
+    "AIContext": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/AIContext"
+    },
+    "Operation": {
+      "type": "string",
+      "enum": ["create", "modify", "delete"]
+    },
+    "ParameterCommon": {
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "default": {},
+        "ai_context": { "$ref": "#/$defs/AIContext" },
+        "nonportable_extensions": { "$ref": "#/$defs/NonportableExtensions" }
+      }
+    },
+    "ModelParameter": {
+      "type": "object",
+      "description": "A scalar input that projects a dataset field, inheriting its type, or declares a datatype (actions.md section 2.1)",
+      "allOf": [{ "$ref": "#/$defs/ParameterCommon" }],
+      "properties": {
+        "name": true,
+        "label": true,
+        "description": true,
+        "required": true,
+        "default": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "description": "<Dataset>.<field>, or the field name when dataset is given"
+        },
+        "dataset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Dataset of the projected field, when field is written without it"
+        },
+        "datatype": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/DataType"
+        }
+      },
+      "anyOf": [{ "required": ["field"] }, { "required": ["datatype"] }],
+      "if": { "not": { "required": ["field"] } },
+      "then": { "required": ["name"] },
+      "dependentRequired": { "dataset": ["field"] },
+      "additionalProperties": false
+    },
+    "OntologyParameter": {
+      "type": "object",
+      "description": "A scalar input typed by a concept: a value type passed as a value, or an entity type passed by its identifier (actions.md section 2.1)",
+      "allOf": [{ "$ref": "#/$defs/ParameterCommon" }],
+      "properties": {
+        "name": true,
+        "label": true,
+        "description": true,
+        "required": true,
+        "default": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "concept": { "type": "string", "minLength": 1 }
+      },
+      "required": ["concept"],
+      "additionalProperties": false
+    },
+    "ModelAffected": {
+      "description": "A dataset the action writes, or the bare dataset name (actions.md section 2.2)",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "properties": {
+            "dataset": { "type": "string", "minLength": 1 },
+            "operation": { "$ref": "#/$defs/Operation" },
+            "fields": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+          },
+          "required": ["dataset"],
+          "if": { "properties": { "operation": { "const": "delete" } }, "required": ["operation"] },
+          "then": { "not": { "required": ["fields"] } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "OntologyAffected": {
+      "description": "A concept the action writes, or the bare concept name (actions.md section 2.2)",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "properties": {
+            "concept": { "type": "string", "minLength": 1 },
+            "operation": { "$ref": "#/$defs/Operation" },
+            "relationships": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+          },
+          "required": ["concept"],
+          "if": { "properties": { "operation": { "const": "delete" } }, "required": ["operation"] },
+          "then": { "not": { "required": ["relationships"] } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Reversibility": {
+      "type": "object",
+      "description": "Whether and how completed changes can be undone (actions.md section 2.3)",
+      "properties": {
+        "kind": { "type": "string", "enum": ["compensating", "irreversible"] },
+        "compensating_action": { "$ref": "#/$defs/Identifier" },
+        "window": { "type": "string", "minLength": 1, "description": "ISO-8601 duration during which undo is valid" }
+      },
+      "required": ["kind"],
+      "if": { "properties": { "kind": { "const": "compensating" } } },
+      "then": { "required": ["compensating_action"] },
+      "else": { "not": { "required": ["compensating_action"] } },
+      "additionalProperties": false
+    },
+    "ActionCommon": {
+      "properties": {
+        "name": { "$ref": "#/$defs/Identifier" },
+        "description": { "type": "string" },
+        "reversibility": { "$ref": "#/$defs/Reversibility" },
+        "preconditions": { "type": "array", "items": { "$ref": "#/$defs/Identifier" } },
+        "ai_context": { "$ref": "#/$defs/AIContext" },
+        "nonportable_extensions": { "$ref": "#/$defs/NonportableExtensions" }
+      },
+      "required": ["name"]
+    },
+    "ModelAction": {
+      "type": "object",
+      "description": "The platform-independent contract of one write operation on a semantic model host. An action carries no target; targets live in binding profiles.",
+      "allOf": [{ "$ref": "#/$defs/ActionCommon" }],
+      "properties": {
+        "name": true,
+        "description": true,
+        "reversibility": true,
+        "preconditions": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/ModelParameter" } },
+        "affects": { "type": "array", "items": { "$ref": "#/$defs/ModelAffected" } }
+      },
+      "additionalProperties": false
+    },
+    "OntologyAction": {
+      "type": "object",
+      "description": "The platform-independent contract of one write operation on an ontology host. An action carries no target; targets live in binding profiles.",
+      "allOf": [{ "$ref": "#/$defs/ActionCommon" }],
+      "properties": {
+        "name": true,
+        "description": true,
+        "reversibility": true,
+        "preconditions": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/OntologyParameter" } },
+        "affects": { "type": "array", "items": { "$ref": "#/$defs/OntologyAffected" } }
+      },
+      "additionalProperties": false
+    },
+    "ExternalRuleRef": {
+      "description": "Reference to an externally maintained rule: a uri, or a uri with a version",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "properties": {
+            "uri": { "type": "string", "minLength": 1 },
+            "version": { "type": "string" }
+          },
+          "required": ["uri"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ConstraintCommon": {
+      "properties": {
+        "name": { "$ref": "#/$defs/Identifier" },
+        "description": { "type": "string", "minLength": 1 },
+        "external_ref": { "$ref": "#/$defs/ExternalRuleRef" },
+        "ai_context": { "$ref": "#/$defs/AIContext" },
+        "nonportable_extensions": { "$ref": "#/$defs/NonportableExtensions" }
+      },
+      "required": ["name", "description"]
+    },
+    "ModelConstraint": {
+      "type": "object",
+      "description": "A named, deterministic rule on a semantic model host. The expression is a row-level boolean predicate (actions.md section 3).",
+      "allOf": [{ "$ref": "#/$defs/ConstraintCommon" }],
+      "properties": {
+        "name": true,
+        "description": true,
+        "external_ref": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "datasets": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "expression": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/Expression"
+        }
+      },
+      "additionalProperties": false
+    },
+    "OntologyConstraint": {
+      "type": "object",
+      "description": "A named, deterministic rule on an ontology host. The expression uses the syntax of requires and derived_by (actions.md section 3).",
+      "allOf": [{ "$ref": "#/$defs/ConstraintCommon" }],
+      "properties": {
+        "name": true,
+        "description": true,
+        "external_ref": true,
+        "ai_context": true,
+        "nonportable_extensions": true,
+        "concepts": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "expression": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    }
+  }
+}

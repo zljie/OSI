@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/apache/ossie/core-spec/binding.json",
+  "title": "Apache Ossie Binding Profile Specification",
+  "description": "JSON Schema for validating an Apache Ossie binding profile: the actions of one actions document attached to callable targets on a platform (actions.md section 4). Draft: not part of 0.3.0.dev0.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "0.3.0.dev0",
+      "description": "Ossie specification version"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of this profile"
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable description"
+    },
+    "actions_ref": {
+      "$ref": "https://raw.githubusercontent.com/apache/ossie/main/ontology/mapping.json#/$defs/DocumentReference",
+      "description": "Reference to the actions document this profile binds"
+    },
+    "actions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/BoundAction" },
+      "description": "One entry per bound action"
+    }
+  },
+  "required": ["version", "name", "actions_ref", "actions"],
+  "additionalProperties": false,
+  "$defs": {
+    "BoundAction": {
+      "type": "object",
+      "description": "An action of the referenced actions document and its target. A profile only sets target: it does not restate or change the action.",
+      "properties": {
+        "name": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/actions.json#/$defs/Identifier"
+        },
+        "target": { "$ref": "#/$defs/Target" }
+      },
+      "required": ["name", "target"],
+      "additionalProperties": false
+    },
+    "ParameterMap": {
+      "type": "object",
+      "description": "Parameter name to wire name. Unmapped parameters keep their name.",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "Security": {
+      "type": "object",
+      "description": "Descriptive security metadata. It holds no credentials or secret values, and neither grants nor checks access.",
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "minLength": 1,
+          "examples": ["oauth2", "api_key", "bearer", "iam", "basic", "none"]
+        },
+        "scopes": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "McpTarget": {
+      "type": "object",
+      "properties": {
+        "server": { "type": "string", "minLength": 1 },
+        "tool": { "type": "string", "minLength": 1 },
+        "parameter_map": { "$ref": "#/$defs/ParameterMap" }
+      },
+      "required": ["server", "tool"],
+      "additionalProperties": false
+    },
+    "HttpTarget": {
+      "type": "object",
+      "properties": {
+        "endpoint": { "type": "string", "minLength": 1 },
+        "method": { "type": "string", "enum": ["POST", "PUT", "PATCH", "DELETE"] },
+        "parameter_map": { "$ref": "#/$defs/ParameterMap" }
+      },
+      "required": ["endpoint", "method"],
+      "additionalProperties": false
+    },
+    "GrpcTarget": {
+      "type": "object",
+      "properties": {
+        "service": { "type": "string", "minLength": 1 },
+        "method": { "type": "string", "minLength": 1 },
+        "parameter_map": { "$ref": "#/$defs/ParameterMap" }
+      },
+      "required": ["service", "method"],
+      "additionalProperties": false
+    },
+    "SqlTarget": {
+      "type": "object",
+      "properties": {
+        "dialect": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/Dialect"
+        },
+        "statements": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "\\S" },
+          "minItems": 1
+        }
+      },
+      "required": ["statements"],
+      "additionalProperties": false
+    },
+    "Target": {
+      "type": "object",
+      "description": "At most one standard protocol target. With none, a vendor-namespaced callable in nonportable_extensions (actions.md section 4.1).",
+      "properties": {
+        "mcp": { "$ref": "#/$defs/McpTarget" },
+        "http": { "$ref": "#/$defs/HttpTarget" },
+        "grpc": { "$ref": "#/$defs/GrpcTarget" },
+        "sql": { "$ref": "#/$defs/SqlTarget" },
+        "security": { "$ref": "#/$defs/Security" },
+        "nonportable_extensions": {
+          "$ref": "https://raw.githubusercontent.com/apache/ossie/main/core-spec/ossie-schema.json#/$defs/SemanticModel/properties/nonportable_extensions"
+        }
+      },
+      "anyOf": [
+        { "required": ["mcp"] },
+        { "required": ["http"] },
+        { "required": ["grpc"] },
+        { "required": ["sql"] },
+        { "required": ["nonportable_extensions"], "properties": { "nonportable_extensions": { "minItems": 1 } } }
+      ],
+      "additionalProperties": false
+    }
+  }
+}
