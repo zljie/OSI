@@ -1,0 +1,29 @@
+name: Procurement migration isolated validation
+on:
+  push:
+    branches:
+      - validation/procurement-876-20261213
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a41a7f859104b7feb3921ba9ceab288c827eb287
+          persist-credentials: false
+      - name: Verify candidate tree
+        run: |
+          test "$(git rev-parse HEAD)" = a41a7f859104b7feb3921ba9ceab288c827eb287
+          test "$(git rev-parse HEAD^{tree})" = 0936550de0ee95d1ec4e2ea6c6732f9562755e2a
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.12.19'
+      - run: make check
+      - run: make test-ost
+      - run: uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost
