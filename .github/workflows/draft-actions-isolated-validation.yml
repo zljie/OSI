@@ -1,0 +1,41 @@
+name: Draft Actions dual-host validation
+on:
+  push:
+    branches:
+      - validation/actions-850-20261213
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify pinned candidate and fixture
+        run: |
+          test "$(git rev-parse HEAD^)" = b782ab833ac38ce58789067072ac3703938821a6
+          test "$(git rev-parse HEAD^^{tree})" = 752dad25c266de48e104228a7d5a191c094d7692
+          git diff --name-only HEAD^ HEAD
+          echo '9621ca1cbe4e4183bbe89eac425b2593c1ff8ddebc6a52e4e934bd274e88c834  validation/procurement-dual-host-fixtures.zip' | sha256sum -c
+          python3 -m zipfile -e validation/procurement-dual-host-fixtures.zip /tmp/procurement-case
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.12.19'
+      - name: Validate Core and author candidate tests
+        run: make check
+      - name: Validate migrated procurement hosts and draft contracts
+        run: |
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.semantic_model.yaml
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.ontology.actions.yaml --schema core-spec/actions.json
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.semantic.actions.yaml --schema core-spec/actions.json
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.ontology.binding.mock.yaml --schema core-spec/binding.json
+          uv run --no-project validation/validate.py /tmp/procurement-case/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json
+      - name: Focused Actions negative and positive regressions
+        run: uv run --no-project --with pytest --with pyyaml --with jsonschema --with sqlglot python -m pytest validation/tests/test_actions.py -q
