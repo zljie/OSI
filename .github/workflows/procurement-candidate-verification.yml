@@ -1,0 +1,40 @@
+# Validation-only branch. Do not merge this workflow into upstream.
+name: Procurement candidate verification
+on:
+  push:
+    branches: [ci/procurement-validation-20261213]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact PR candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a41a7f859104b7feb3921ba9ceab288c827eb287
+          persist-credentials: false
+      - name: Record and assert source identity
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+          test "$(git rev-parse HEAD)" = "a41a7f859104b7feb3921ba9ceab288c827eb287"
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Full official validation
+        run: make check
+      - name: Full OST tests
+        if: always()
+        run: make test-ost
+      - name: Query compliance and procurement OST
+        if: always()
+        run: |
+          make compliance-query compliance-wide-table
+          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost
