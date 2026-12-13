@@ -1,0 +1,46 @@
+{
+  "version": "0.3.0.dev0",
+  "name": "procurement_ontology_mock",
+  "actions_ref": {
+    "name": "procurement_review_ontology_actions",
+    "iri": "./procurement.ontology.actions.yaml"
+  },
+  "actions": [
+    {
+      "name": "RequestOverReceiptReview",
+      "target": {
+        "mcp": {
+          "server": "https://procurement.example.com/mcp",
+          "tool": "request_over_receipt_review",
+          "parameter_map": {
+            "order_line": "purchase_order_line_id"
+          }
+        },
+        "security": {
+          "scheme": "oauth2",
+          "scopes": [
+            "procurement.reviews.write"
+          ]
+        }
+      }
+    },
+    {
+      "name": "WithdrawOverReceiptReview",
+      "target": {
+        "mcp": {
+          "server": "https://procurement.example.com/mcp",
+          "tool": "withdraw_over_receipt_review",
+          "parameter_map": {
+            "review_request": "review_request_id"
+          }
+        },
+        "security": {
+          "scheme": "oauth2",
+          "scopes": [
+            "procurement.reviews.write"
+          ]
+        }
+      }
+    }
+  ]
+}

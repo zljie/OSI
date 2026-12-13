@@ -1,0 +1,40 @@
+# Isolated fork verification only; not an upstream workflow contribution.
+name: Action candidate concepts verification
+on:
+  push:
+    branches: [ci/action-validator-concepts-20261213]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Source identity
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Verify six original case documents
+        run: uv run --no-project --with pyyaml python validation/tests/fixtures/procurement_actions/verify_fixture_identity.py
+      - name: Full official validator with candidate
+        run: make test-validation
+      - name: Author draft Actions tests
+        run: uv run --no-project --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/test_actions.py -v
+      - name: Canonical examples
+        run: make validate
+      - name: Both procurement hosts and both Actions bindings
+        run: |
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.semantic_model.yaml
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.actions.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.actions.yaml --schema core-spec/actions.json
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.binding.mock.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json

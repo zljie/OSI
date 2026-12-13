@@ -1,0 +1,103 @@
+{
+  "version": "0.3.0.dev0",
+  "name": "procurement_review_semantic_actions",
+  "semantic_model_ref": {
+    "name": "procurement_fulfillment",
+    "iri": "./procurement.semantic_model.yaml"
+  },
+  "constraints": [
+    {
+      "name": "OrderLineRequiresOverReceiptReview",
+      "description": "Confirmed line with accepted quantity strictly above 105% of ordered quantity; 5% is the sample threshold.",
+      "datasets": [
+        "order_lines"
+      ],
+      "expression": {
+        "sql": "order_lines.status = 'confirmed' AND order_lines.accepted_qty > 1.05 * order_lines.ordered_qty"
+      }
+    },
+    {
+      "name": "RequesterMayRequestReview",
+      "description": "The runtime authorizes this caller for the selected supplier and request operation.",
+      "external_ref": {
+        "uri": "urn:example:procurement:request-review-authority",
+        "version": "local-demo-1"
+      }
+    },
+    {
+      "name": "ReviewIsPending",
+      "description": "Only a pending review request can be withdrawn.",
+      "datasets": [
+        "review_requests"
+      ],
+      "expression": {
+        "sql": "review_requests.status = 'pending'"
+      }
+    },
+    {
+      "name": "RequesterMayWithdraw",
+      "description": "The runtime permits the original requester to withdraw an unprocessed review.",
+      "external_ref": {
+        "uri": "urn:example:procurement:withdraw-review-authority",
+        "version": "local-demo-1"
+      }
+    }
+  ],
+  "actions": [
+    {
+      "name": "RequestOverReceiptReview",
+      "description": "Create a review request; accepted quantity and the derived needs_review flag do not change.",
+      "parameters": [
+        {
+          "name": "line_id",
+          "field": "order_lines.line_id",
+          "description": "Purchase order line selected for review."
+        },
+        {
+          "name": "reason",
+          "datatype": "String",
+          "description": "Explanation to record with the review request."
+        }
+      ],
+      "affects": [
+        {
+          "dataset": "review_requests",
+          "operation": "create"
+        }
+      ],
+      "preconditions": [
+        "OrderLineRequiresOverReceiptReview",
+        "RequesterMayRequestReview"
+      ]
+    },
+    {
+      "name": "WithdrawOverReceiptReview",
+      "description": "Withdraw an existing pending request. Preserve the record and its audit history.",
+      "parameters": [
+        {
+          "name": "request_id",
+          "field": "review_requests.request_id",
+          "description": "Existing review request to withdraw."
+        },
+        {
+          "name": "reason",
+          "datatype": "String",
+          "description": "Reason for withdrawing this pending request."
+        }
+      ],
+      "affects": [
+        {
+          "dataset": "review_requests",
+          "fields": [
+            "status"
+          ],
+          "operation": "modify"
+        }
+      ],
+      "preconditions": [
+        "ReviewIsPending",
+        "RequesterMayWithdraw"
+      ]
+    }
+  ]
+}

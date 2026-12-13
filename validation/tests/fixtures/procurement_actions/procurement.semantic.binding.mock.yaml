@@ -1,0 +1,46 @@
+{
+  "version": "0.3.0.dev0",
+  "name": "procurement_semantic_mock",
+  "actions_ref": {
+    "name": "procurement_review_semantic_actions",
+    "iri": "./procurement.semantic.actions.yaml"
+  },
+  "actions": [
+    {
+      "name": "RequestOverReceiptReview",
+      "target": {
+        "mcp": {
+          "server": "https://procurement.example.com/mcp",
+          "tool": "request_over_receipt_review",
+          "parameter_map": {
+            "line_id": "purchase_order_line_id"
+          }
+        },
+        "security": {
+          "scheme": "oauth2",
+          "scopes": [
+            "procurement.reviews.write"
+          ]
+        }
+      }
+    },
+    {
+      "name": "WithdrawOverReceiptReview",
+      "target": {
+        "mcp": {
+          "server": "https://procurement.example.com/mcp",
+          "tool": "withdraw_over_receipt_review",
+          "parameter_map": {
+            "request_id": "review_request_id"
+          }
+        },
+        "security": {
+          "scheme": "oauth2",
+          "scopes": [
+            "procurement.reviews.write"
+          ]
+        }
+      }
+    }
+  ]
+}
