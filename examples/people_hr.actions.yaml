@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=../core-spec/actions.json
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+
+# People: the same actions hosted on the semantic model (core-spec/actions.md, section 6.2).
+# Draft: actions are not part of 0.3.0.dev0.
+
+version: "0.3.0.dev0"
+name: people_hr_actions
+semantic_model_ref:
+  name: people_hr
+  iri: ./people.semantic_model.yaml
+
+constraints:
+  - name: EmployeeIsActive
+    datasets: [EMPLOYEE]
+    description: Only active employees can be exited.
+    expression:
+      sql: "EMPLOYEE.STATUS = 'ACTIVE'"
+
+actions:
+  - name: RecordEmployeeExit
+    description: Record that an employee has left the company.
+    parameters:
+      - name: employee_id
+        field: EMPLOYEE.EMPLOYEE_ID
+        description: Employee who is leaving.
+      - name: exit_date
+        datatype: Date
+        description: Last day of employment.
+      - name: regrettable
+        datatype: Boolean
+        required: false
+        description: Whether this is regrettable attrition.
+    affects:
+      - dataset: EMPLOYEE_EXIT
+        operation: create
+      - dataset: EMPLOYEE
+        operation: modify
+        fields: [STATUS]
+    preconditions: [EmployeeIsActive]
+    reversibility:
+      kind: compensating
+      compensating_action: ReinstateEmployee
+
+  - name: ReinstateEmployee
+    description: Reverse a recorded exit.
+    parameters:
+      - name: employee_id
+        field: EMPLOYEE.EMPLOYEE_ID
+    affects:
+      - dataset: EMPLOYEE
+        operation: modify
+        fields: [STATUS]
+      - dataset: EMPLOYEE_EXIT
+        operation: delete

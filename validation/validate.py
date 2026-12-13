@@ -60,6 +60,14 @@ expression_language.md compares them. An expression alone can map a value type
 or an entity with a simple identifier. A referenced document is checked
 against its own schema first.
 
+Actions documents (--schema core-spec/actions.json) and binding profiles
+(--schema core-spec/binding.json) get the definition-level checks of
+actions.md, Appendix A, that the documents alone can decide, each diagnostic
+naming its check: names the actions document's host must declare, references
+between actions, constraints and profiles, parameter_map keys and the
+@<param> placeholders of sql targets. Both are drafts and not part of
+0.3.0.dev0.
+
 nonportable_extensions payloads are not interpreted unless a vendor is named.
 With --vendor NAME the entries of a semantic model or a mapping document carrying
 that vendor_name go to the vendor's own validator, and so do the entries of each
@@ -3994,6 +4002,397 @@ def mapping_relationship_errors(concept_mappings: object, concepts: set, relatio
     return errors
 
 
+ISO_8601_DURATION = re.compile(r"^P(?!$)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?$")
+SQL_TARGET_STATEMENTS = frozenset({"INSERT", "UPDATE", "DELETE", "MERGE", "CALL"})
+PROTOCOL_TARGETS = ("mcp", "http", "grpc", "sql")
+_SQL_PLACEHOLDER = re.compile(r"(?<![\w@])@([A-Za-z_][A-Za-z0-9_]*)")
+_ONTOLOGY_STEP = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _code_outside_literals(text: str) -> str:
+    """Return text with string literals, quoted identifiers and comments blanked out.
+
+    Quoted text is kept as a space, so what is left can be searched for
+    statement separators, placeholders and dotted names without matching
+    inside a literal.
+    """
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"":
+            end = i + 1
+            while end < n:
+                if text[end] == c:
+                    if end + 1 < n and text[end + 1] == c:
+                        end += 2
+                        continue
+                    break
+                end += 1
+            out.append(" ")
+            i = end + 1
+        elif text.startswith("--", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            out.append(" ")
+            i = n if end < 0 else end + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def sql_target_statement_problem(statement: str) -> str | None:
+    """Return why a sql target statement is not one INSERT, UPDATE, DELETE, MERGE or CALL.
+
+    A trailing semicolon is allowed and any other one is not (actions.md, Target
+    rules). Only the first keyword is read: whether the rest is valid SQL is
+    left to the store the profile is written for.
+    """
+    code = _code_outside_literals(statement).strip()
+    if code.endswith(";"):
+        code = code[:-1].rstrip()
+    if ";" in code:
+        return "holds more than one statement"
+    first = re.match(r"[A-Za-z]+", code)
+    if first is None or first.group(0).upper() not in SQL_TARGET_STATEMENTS:
+        return "is not an INSERT, UPDATE, DELETE, MERGE or CALL statement"
+    return None
+
+
+def sql_target_placeholders(statement: str) -> list[str]:
+    """Return the @<param> placeholders of a sql target statement, each once."""
+    return list(dict.fromkeys(_SQL_PLACEHOLDER.findall(_code_outside_literals(statement))))
+
+
+def parameter_name(parameter: dict) -> str | None:
+    """Return a parameter's name, defaulting to its projected field or its concept."""
+    if parameter.get("name"):
+        return parameter["name"]
+    if "concept" in parameter:
+        return parameter["concept"]
+    field = parameter.get("field")
+    if isinstance(field, str) and "dataset" not in parameter:
+        return field.rpartition(".")[2] or None
+    return field
+
+
+def projected_field(parameter: dict) -> tuple[str, str] | None:
+    """Return the dataset and field a parameter projects, or None if it does not or is malformed."""
+    field = parameter.get("field")
+    if not isinstance(field, str):
+        return None
+    if "dataset" in parameter:
+        return parameter["dataset"], field
+    dataset, dot, name = field.partition(".")
+    if not dot or not dataset or not name or "." in name:
+        return None
+    return dataset, name
+
+
+def _affected(entry: object, key: str) -> tuple[str, str | None, list[str]]:
+    """Return the target, operation and narrowing names of an affects entry."""
+    if isinstance(entry, str):
+        return entry, None, []
+    narrowing = "fields" if key == "dataset" else "relationships"
+    return entry[key], entry.get("operation"), entry.get(narrowing, [])
+
+
+def validate_actions(data: dict, base: Path | None) -> list[str]:
+    """Run the definition-level checks of actions.md, Appendix A, on an actions document.
+
+    Checks that need only the document always run: unique action and
+    constraint names (B1, H1), preconditions and compensating actions that name
+    something declared (B2, E2), parameters (C3 to C5), duplicate affects
+    entries (D4) and window durations (E4). The rest resolve names in the host
+    the one reference points at (A1, C1, C2, D1, D2, H2, H3) and are skipped
+    with a warning when it cannot be followed, see resolve_document_reference
+    and schema_checked_document. A4, B3, D3, E1, E3 and H5 are schema checks.
+    On a semantic model host, dataset names compare as written and field names
+    without regard to case (spec.md, Name Resolution), and a constraint's sql
+    is read like a mapping expression (field_references). On an ontology host,
+    each Concept.relationship step in a constraint expression whose first name
+    is a concept must resolve; the rest of the expression is not read, as the
+    ontology checks do not read requires either.
+    """
+    hosts = [key for key in ("semantic_model_ref", "ontology_ref") if key in data]
+    if len(hosts) != 1:
+        declared = " and ".join(hosts) if hosts else "neither semantic_model_ref nor ontology_ref"
+        return [f"[Actions] (root): declares {declared}, but an actions document has exactly one host (A1)"]
+    errors = []
+    on_ontology = "ontology_ref" in data
+    reference_key = "ontology_ref" if on_ontology else "semantic_model_ref"
+    reference = data[reference_key]
+    host, diagnostics = resolve_document_reference(reference, base, reference_key)
+    errors.extend(diagnostics)
+    if on_ontology:
+        host, diagnostics = schema_checked_document(
+            host, "ontology/ontology.json", reference_key, reference.get("iri"), "concepts"
+        )
+    else:
+        host, diagnostics = schema_checked_document(
+            host, "core-spec/ossie-schema.json", reference_key, reference.get("iri"), "datasets and fields"
+        )
+    errors.extend(diagnostics)
+    errors = [e if isinstance(e, ValidationWarning) else f"{e} (A1)" if e.startswith("[Reference]") else e for e in errors]
+
+    # None means the host was not followed and its half of the checks is off.
+    datasets: dict[str, dict] | None = None
+    concepts: dict[str, str] | None = None
+    relationships: OntologyRelationships | None = None
+    if host is not None and on_ontology:
+        concepts = {c["name"]: c["type"] for c in host["concepts"]}
+        relationships = OntologyRelationships(host["concepts"])
+    elif host is not None:
+        datasets = {d["name"]: d for d in host["datasets"]}
+
+    def field_of(dataset: str, field: str) -> dict | None:
+        for declared in datasets[dataset].get("fields") or []:
+            if declared["name"].casefold() == field.casefold():
+                return declared
+        return None
+
+    def is_value_type(concept: str) -> bool:
+        return BUILT_IN_CONCEPT_KINDS.get(concept, concepts.get(concept)) == "ValueType"
+
+    constraints = data.get("constraints", [])
+    actions = data["actions"]
+    constraint_names = {c["name"] for c in constraints}
+    action_names = {a["name"] for a in actions}
+    for name in find_duplicates([c["name"] for c in constraints]):
+        errors.append(f"[Actions] constraints: constraint '{name}' is declared more than once (H1)")
+    for name in find_duplicates([a["name"] for a in actions]):
+        errors.append(f"[Actions] actions: action '{name}' is declared more than once (B1)")
+
+    for i, constraint in enumerate(constraints):
+        path = f"constraints -> {i}"
+        if datasets is not None:
+            for dataset in constraint.get("datasets", []):
+                if dataset not in datasets:
+                    errors.append(f"[Actions] {path}: dataset '{dataset}' is not declared in the semantic model (H2)")
+        if concepts is not None:
+            for concept in constraint.get("concepts", []):
+                if concept not in concepts:
+                    errors.append(f"[Actions] {path}: concept '{concept}' is not declared in the ontology (H2)")
+        expression = constraint.get("expression")
+        if datasets is not None and isinstance(expression, dict) and "sql" in expression:
+            errors.extend(_constraint_sql_errors(expression["sql"], datasets, f"{path} -> expression"))
+        if relationships is not None and isinstance(expression, str):
+            for concept, name in _ONTOLOGY_STEP.findall(_code_outside_literals(expression)):
+                if concept in concepts and relationships.find(concept, name) is None:
+                    errors.append(
+                        f"[Actions] {path} -> expression: '{concept}.{name}' names no relationship of concept '{concept}' (H3)"
+                    )
+
+    for i, action in enumerate(actions):
+        path = f"actions -> {i}"
+        for j, precondition in enumerate(action.get("preconditions", [])):
+            if precondition not in constraint_names:
+                errors.append(
+                    f"[Actions] {path} -> preconditions -> {j}: '{precondition}' is not a constraint of this document (B2)"
+                )
+        reversibility = action.get("reversibility", {})
+        compensating = reversibility.get("compensating_action")
+        if compensating is not None and compensating not in action_names:
+            errors.append(
+                f"[Actions] {path} -> reversibility: compensating_action '{compensating}' is not an action of this document (E2)"
+            )
+        window = reversibility.get("window")
+        if window is not None and not ISO_8601_DURATION.match(window):
+            errors.append(f"[Actions] {path} -> reversibility: window '{window}' is not an ISO-8601 duration (E4)")
+        errors.extend(_parameter_errors(action, path, datasets, concepts, relationships, field_of, is_value_type))
+
+        key = "concept" if on_ontology else "dataset"
+        seen = []
+        for j, entry in enumerate(action.get("affects", [])):
+            target, operation, narrowing = _affected(entry, key)
+            where = f"{path} -> affects -> {j}"
+            seen.append((target, operation))
+            if datasets is not None:
+                if target not in datasets:
+                    errors.append(f"[Actions] {where}: dataset '{target}' is not declared in the semantic model (D1)")
+                else:
+                    for field in narrowing:
+                        if field_of(target, field) is None:
+                            errors.append(f"[Actions] {where}: dataset '{target}' declares no field '{field}' (D2)")
+            if concepts is not None:
+                if target not in concepts:
+                    errors.append(f"[Actions] {where}: concept '{target}' is not declared in the ontology (D1)")
+                else:
+                    for name in narrowing:
+                        if relationships.find(target, name) is None:
+                            errors.append(f"[Actions] {where}: concept '{target}' declares no relationship '{name}' (D2)")
+        for target, operation in find_duplicates(seen):
+            how = f"operation '{operation}'" if operation else "no operation"
+            errors.append(f"[Actions] {path} -> affects: {key} '{target}' is listed more than once with {how} (D4)")
+    return errors
+
+
+def _constraint_sql_errors(sql: str, datasets: dict[str, dict], path: str) -> list[str]:
+    """Check that every dataset.field a constraint's sql names is declared in the host (H3)."""
+    if expression_is_empty(sql):
+        return [f"[Actions] {path}: expression is empty (H3)"]
+    if not SQLGLOT_AVAILABLE:
+        if SQLGLOT_TOO_OLD:
+            return []
+        return [
+            ValidationWarning(
+                f"[Actions] Warning: {path}: sqlglot is not installed, so the fields the expression names are not checked"
+            )
+        ]
+    references = field_references(sql)
+    if references is None:
+        return [
+            ValidationWarning(
+                f"[Actions] Warning: {path}: expression does not parse as a SQL expression, "
+                f"so the fields it names are not checked"
+            )
+        ]
+    declared: dict[str, tuple[str, set[str]]] = {}
+    for dataset in datasets.values():
+        name, fields = declared.get(declared_name(dataset["name"]), (dataset["name"], set()))
+        declared[declared_name(dataset["name"])] = (name, fields | {declared_name(f["name"]) for f in dataset.get("fields", [])})
+    errors = []
+    for reference in references:
+        dataset, field = reference.normalized
+        if dataset not in declared:
+            errors.append(
+                f"[Actions] {path}: expression names '{reference.text}' but "
+                f"the semantic model declares no dataset '{reference.written[0]}' (H3)"
+            )
+        elif field not in declared[dataset][1]:
+            errors.append(
+                f"[Actions] {path}: expression names '{reference.text}' but "
+                f"dataset '{declared[dataset][0]}' declares no field '{reference.written[1]}' (H3)"
+            )
+    return errors
+
+
+def _parameter_errors(action, path, datasets, concepts, relationships, field_of, is_value_type) -> list[str]:
+    """Check the parameters of one action (C1 to C5)."""
+    errors = []
+    names = []
+    by_type: dict[tuple, list[tuple[str, str | None]]] = {}
+    for k, parameter in enumerate(action.get("parameters", [])):
+        where = f"{path} -> parameters -> {k}"
+        name = parameter_name(parameter)
+        names.append(name)
+        description = parameter.get("description")
+        if "concept" in parameter:
+            concept = parameter["concept"]
+            type_key = ("concept", concept)
+            if concepts is not None:
+                if concept not in concepts and concept not in BUILT_IN_CONCEPTS:
+                    errors.append(f"[Actions] {where}: concept '{concept}' is not declared in the ontology or built in (C1)")
+                elif not is_value_type(concept) and not relationships.allows_expression_only(concept):
+                    errors.append(
+                        f"[Actions] {where}: entity type '{concept}' is not identified by one relationship "
+                        f"to a value type, so it cannot be passed as a parameter (C2)"
+                    )
+        elif "field" in parameter:
+            projected = projected_field(parameter)
+            if projected is None:
+                errors.append(f"[Actions] {where}: field '{parameter['field']}' is not written <Dataset>.<field> (C1)")
+                continue
+            dataset, field = projected
+            type_key = ("field", dataset, field.casefold())
+            if "datatype" in parameter:
+                errors.append(f"[Actions] {where}: projected parameter '{name}' restates datatype (C3)")
+            if datasets is not None:
+                if dataset not in datasets:
+                    errors.append(f"[Actions] {where}: dataset '{dataset}' is not declared in the semantic model (C1)")
+                elif (declared := field_of(dataset, field)) is None:
+                    errors.append(f"[Actions] {where}: dataset '{dataset}' declares no field '{field}' (C1)")
+                elif description is None:
+                    description = declared.get("description")
+        else:
+            type_key = ("datatype", parameter["datatype"])
+        if parameter.get("required") is True and "default" in parameter:
+            errors.append(f"[Actions] {where}: parameter '{name}' sets required: true and a default (C5)")
+        by_type.setdefault(type_key, []).append((name, description))
+
+    for name in find_duplicates(names):
+        errors.append(f"[Actions] {path} -> parameters: parameter '{name}' is declared more than once (C4)")
+    for sharing in by_type.values():
+        if len(sharing) < 2:
+            continue
+        descriptions = [d for _, d in sharing]
+        if None in descriptions or len(set(descriptions)) < len(descriptions):
+            listed = ", ".join(f"'{n}'" for n, _ in sharing)
+            errors.append(f"[Actions] {path} -> parameters: {listed} share a type, so each needs its own description (C4)")
+    return errors
+
+
+def validate_binding(data: dict, base: Path | None) -> list[str]:
+    """Run the definition-level checks of actions.md, Appendix A, on a binding profile.
+
+    Each action is bound at most once (A3) to at most one protocol target (G1),
+    a sql statement is one INSERT, UPDATE, DELETE, MERGE or CALL (G5), and a
+    server or endpoint URL carries no user name or password (G6). Following
+    actions_ref, every bound name must be an action of that document (A3), and
+    parameter_map keys and @<param> placeholders must name its parameters, with
+    no two parameters sent under one wire name (G3, G5). A2, G2 and G8 are
+    schema checks. G4 needs the target's own schema, which a profile does not
+    carry, so it is not checked here.
+    """
+    errors = []
+    reference = data["actions_ref"]
+    document, diagnostics = resolve_document_reference(reference, base, "actions_ref")
+    errors.extend(diagnostics)
+    document, diagnostics = schema_checked_document(
+        document, "core-spec/actions.json", "actions_ref", reference.get("iri"), "actions"
+    )
+    errors.extend(diagnostics)
+    errors = [e if isinstance(e, ValidationWarning) else f"{e} (A3)" if e.startswith("[Reference]") else e for e in errors]
+    declared = None
+    if document is not None:
+        declared = {a["name"]: [parameter_name(p) for p in a.get("parameters", [])] for a in document["actions"]}
+
+    for name in find_duplicates([a["name"] for a in data["actions"]]):
+        errors.append(f"[Actions] actions: action '{name}' is bound more than once (A3)")
+    for i, bound in enumerate(data["actions"]):
+        path = f"actions -> {i} -> target"
+        target = bound["target"]
+        protocols = [p for p in PROTOCOL_TARGETS if p in target]
+        if len(protocols) > 1:
+            errors.append(f"[Actions] {path}: declares {' and '.join(protocols)}, but a target has at most one (G1)")
+        for protocol, key in (("mcp", "server"), ("http", "endpoint")):
+            url = target.get(protocol, {}).get(key)
+            if isinstance(url, str) and "@" in urlsplit(url).netloc:
+                errors.append(f"[Actions] {path} -> {protocol} -> {key}: holds a user name or password (G6)")
+        for j, statement in enumerate(target.get("sql", {}).get("statements", [])):
+            problem = sql_target_statement_problem(statement)
+            if problem:
+                errors.append(f"[Actions] {path} -> sql -> statements -> {j}: {problem} (G5)")
+
+        if declared is None:
+            continue
+        name = bound["name"]
+        if name not in declared:
+            errors.append(f"[Actions] actions -> {i}: '{name}' is not an action of '{reference['name']}' (A3)")
+            continue
+        parameters = declared[name]
+        for protocol in ("mcp", "http", "grpc"):
+            mapping = target.get(protocol, {}).get("parameter_map")
+            if mapping is None:
+                continue
+            for key in mapping:
+                if key not in parameters:
+                    errors.append(f"[Actions] {path} -> {protocol} -> parameter_map: '{key}' is not a parameter of '{name}' (G3)")
+            for wire in find_duplicates([mapping.get(p, p) for p in parameters]):
+                errors.append(
+                    f"[Actions] {path} -> {protocol} -> parameter_map: more than one parameter is sent as '{wire}' (G3)"
+                )
+        for j, statement in enumerate(target.get("sql", {}).get("statements", [])):
+            for placeholder in sql_target_placeholders(statement):
+                if placeholder not in parameters:
+                    errors.append(
+                        f"[Actions] {path} -> sql -> statements -> {j}: '@{placeholder}' is not a parameter of '{name}' (G5)"
+                    )
+    return errors
+
+
 VENDOR_VALIDATOR_GROUP = "ossie.vendor_validators"
 
 
@@ -4509,6 +4908,10 @@ def validate_document(
         errors.extend(validate_ontology(data))
     if clean() and isinstance(data, dict) and "concept_mappings" in data:
         errors.extend(validate_mapping(data, base))
+    if clean() and isinstance(data, dict) and "actions_ref" in data:
+        errors.extend(validate_binding(data, base))
+    elif clean() and isinstance(data, dict) and "actions" in data:
+        errors.extend(validate_actions(data, base))
     # A validator is promised a document the checks above accepted; a warning
     # from them does not withhold it.
     if vendors and clean() and isinstance(data, dict):
