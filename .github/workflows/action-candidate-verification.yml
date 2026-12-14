@@ -24,6 +24,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.19"
+      - name: Rebuild the complete synthetic case offline
+        run: |
+          uv run --no-project --with pyyaml python examples/procurement_action_case/build_fixtures.py
+          git diff --exit-code -- examples/procurement_action_case/fixtures examples/procurement_action_case/source_manifest.json
+          cmp core-spec/ossie-schema.json examples/procurement_action_case/schema/ossie-schema.json
+          cmp ontology/ontology.json examples/procurement_action_case/schema/ontology.json
+          cmp ontology/mapping.json examples/procurement_action_case/schema/mapping.json
       - name: Verify six original case documents
         run: uv run --no-project --with pyyaml python validation/tests/fixtures/procurement_actions/verify_fixture_identity.py
       - name: Full official validator with candidate
@@ -38,3 +45,9 @@ jobs:
           uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.semantic_model.yaml
           uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.actions.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.actions.yaml --schema core-spec/actions.json
           uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.binding.mock.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json
+      - name: Local target schemas, failures, idempotency and receipt isolation
+        run: |
+          uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/check_contract.py
+          uv run --no-project --with pyyaml --with jsonschema --with referencing python -m unittest discover -s examples/procurement_action_case -p 'test_*.py' -v
+      - name: Simulate both hosts and preserve the real-service boundary
+        run: uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/simulator.py

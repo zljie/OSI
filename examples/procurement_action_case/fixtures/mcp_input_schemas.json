@@ -1,0 +1,38 @@
+{
+  "request_over_receipt_review": {
+    "type": "object",
+    "properties": {
+      "purchase_order_line_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "purchase_order_line_id",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
+  "withdraw_over_receipt_review": {
+    "type": "object",
+    "properties": {
+      "review_request_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "review_request_id",
+      "reason"
+    ],
+    "additionalProperties": false
+  }
+}

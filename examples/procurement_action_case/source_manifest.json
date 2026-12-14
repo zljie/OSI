@@ -1,0 +1,36 @@
+{
+  "review_date": "2026-12-14",
+  "official_host_schema_commit": "753db348f3f1c574433d031fc0b70d32e020066b",
+  "procurement_example_commit": "a41a7f859104b7feb3921ba9ceab288c827eb287",
+  "procurement_sample_facts_unchanged": true,
+  "actions_draft_commit": "1cb756f3e77a754121fb3d966cab7af2d7d91552",
+  "actions_status": "PR #871 ready for review, unmerged; proposed specification and author candidate, not a formal Actions standard",
+  "reviewed_upstream_main": "753db348f3f1c574433d031fc0b70d32e020066b",
+  "actions_candidate": {
+    "repo": "purvaja10-source/ossie",
+    "branch": "actions-schema-validator",
+    "commit": "c6a620301f6709f79408bb854b76dea28795e358",
+    "announcement": "https://github.com/apache/ossie/pull/871#issuecomment-7605082348",
+    "status": "author candidate; not merged into Apache main"
+  },
+  "adapted_validator_base_commit": "c78c60efedf57c9fe8b2ea1f54baf20b66774633",
+  "ontology_rename": {
+    "pr": 850,
+    "merge_commit": "aaa49bc0b9aeef121d537ec2d83dcc623db1a49b",
+    "status": "merged; declarations use concepts/name; references retain concept"
+  },
+  "consumer_source_archive": {
+    "name": "OSSIE_Action_Case_P0_20261211.zip",
+    "sha256": "2ec6ba67838e1d7bce8e5a9a3d3f7550011b70f39db672bf8d939bc3121aed06",
+    "status": "historical source; this rebuild is independently revalidated"
+  },
+  "urls": [
+    "https://github.com/apache/ossie/pull/871",
+    "https://github.com/apache/ossie/pull/876",
+    "https://github.com/apache/ossie/pull/850",
+    "https://github.com/purvaja10-source/ossie/blob/1cb756f3e77a754121fb3d966cab7af2d7d91552/core-spec/actions.md",
+    "https://github.com/apache/ossie/blob/753db348f3f1c574433d031fc0b70d32e020066b/ontology/ontology.json",
+    "https://github.com/apache/ossie/pull/871#issuecomment-7684164832",
+    "https://lists.apache.org/thread/fdo1lxy0h9p19jm26w256xxfxjtpl9y8"
+  ]
+}

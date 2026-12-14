@@ -1,0 +1,62 @@
+[
+  {
+    "line_id": "A",
+    "supplier_code": "V01",
+    "status": "confirmed",
+    "planned_receipt_date": "2026-11-01",
+    "ordered_qty": 100,
+    "accepted_qty": 90,
+    "item_code": "M01",
+    "revision": 1
+  },
+  {
+    "line_id": "B",
+    "supplier_code": "V01",
+    "status": "confirmed",
+    "planned_receipt_date": "2026-11-30",
+    "ordered_qty": 50,
+    "accepted_qty": 55,
+    "item_code": "M01",
+    "revision": 1
+  },
+  {
+    "line_id": "C",
+    "supplier_code": "V01",
+    "status": "received",
+    "planned_receipt_date": "2026-11-15",
+    "ordered_qty": 20,
+    "accepted_qty": 0,
+    "item_code": "M01",
+    "revision": 1
+  },
+  {
+    "line_id": "D",
+    "supplier_code": "V02",
+    "status": "confirmed",
+    "planned_receipt_date": "2026-11-15",
+    "ordered_qty": 100,
+    "accepted_qty": 105,
+    "item_code": "M01",
+    "revision": 1
+  },
+  {
+    "line_id": "E",
+    "supplier_code": "V01",
+    "status": "confirmed",
+    "planned_receipt_date": "2026-12-01",
+    "ordered_qty": 10,
+    "accepted_qty": 15,
+    "item_code": "M01",
+    "revision": 1
+  },
+  {
+    "line_id": "F",
+    "supplier_code": "V01",
+    "status": "confirmed",
+    "planned_receipt_date": "2026-10-31",
+    "ordered_qty": 0,
+    "accepted_qty": 0,
+    "item_code": "M01",
+    "revision": 1
+  }
+]

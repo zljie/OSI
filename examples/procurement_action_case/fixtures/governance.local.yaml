@@ -1,0 +1,72 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Discussion fixture; Action contract follows proposal #871, not a formal Actions standard.
+profile_kind: local_demonstration_only
+profile_version: 2
+status: Not an official Ossie governance profile or schema.
+execution: In-memory Python function calls; no MCP server or production integration.
+threshold:
+  over_receipt_ratio: '1.05'
+  comparison: strictly_greater
+  quantity_basis: accepted cumulative quantity in base units
+  business_status: Illustrative 5%; needs business owner confirmation.
+caller_policy:
+  required_role: procurement_buyer
+  supplier_scope: checked against target line
+  withdrawal: original requester only; pending state only
+failure_policy:
+  missing_or_ambiguous_entity: reject
+  rule_evaluation_error: reject
+  stale_revision: reject
+  missing_binding: not_performable
+  target_schema_unavailable: reject
+idempotency:
+  transport_only: true
+  scope:
+  - actor_id
+  - actions_document
+  - host_type
+  - host_name
+  - action
+  - key
+  definition_revision: hash of action document, host document, binding profile, target
+    input schema and local consumer/governance contract
+  same_key_same_payload: return stored outcome only for the same definition revision
+    and currently allowed supplier scope
+  same_key_different_payload: reject
+  same_key_different_definition_revision: reject; do not treat a changed revision
+    as a new idempotency namespace
+  retention: in-memory for one test session, no durable TTL guarantee
+  unknown_outcome: query with the original operation_ref and key; no blind retry
+evidence:
+- operation_ref
+- definition_revision
+- actor_id
+- supplier_scope
+- line_snapshot
+- line_revision
+- rule_results
+- request_id
+- outcome
+non_claims:
+- production atomicity
+- distributed concurrency
+- durable idempotency
+- MCP protocol integration
+- official Actions validator conformance
+- actual approval of excess receipt
