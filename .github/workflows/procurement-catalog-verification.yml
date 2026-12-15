@@ -1,0 +1,85 @@
+# Fork-only regression; no upstream source mutation.
+name: Procurement OST catalog regression
+on:
+  push:
+    branches: [ci/procurement-ost-catalog-20261215]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - core: 46a93eef02d449396b127e195529ab20cc87da3f
+            expect_catalog: reject
+          - core: 8aa085897f295a1f87d76c5af7732ef8cee6bec5
+            expect_catalog: accept
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: case
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: apache/ossie
+          ref: ${{ matrix.core }}
+          persist-credentials: false
+          path: core
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Original procurement source and baseline
+        working-directory: core
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+          for file in ../case/examples/procurement_fulfillment.*; do
+            cp "$file" examples/
+            sha256sum "$file" "examples/$(basename "$file")"
+          done
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.semantic_model.yaml
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.mapping.yaml --schema ontology/mapping.json
+          uv run --project ost ost -d examples examples/procurement_fulfillment.ost
+      - name: Qualified catalog variant with original business assertions unchanged
+        working-directory: core
+        env:
+          EXPECT_CATALOG: ${{ matrix.expect_catalog }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("examples/procurement_fulfillment.ost")
+          s=p.read_text()
+          old="FROM procurement_fulfillment.order_lines\nWHERE"
+          assert s.count(old)==3, s.count(old)
+          # Only the two direct SELECT statements; the lowerer's expected SQL
+          # has a separate FROM followed by WHERE in the October assertion.
+          old2="FROM procurement_fulfillment.order_lines\nWHERE supplier_code"
+          old3="FROM procurement_fulfillment.order_lines\nWHERE line_id"
+          assert s.count(old2)==s.count(old3)==1
+          s=s.replace(old2,"FROM MEMORY.procurement_fulfillment.order_lines\nWHERE supplier_code")
+          s=s.replace(old3,"FROM MEMORY.procurement_fulfillment.order_lines\nWHERE line_id")
+          Path("examples/procurement_catalog_qualification.ost").write_text(s)
+          PY
+          set +e
+          uv run --project ost ost -d examples examples/procurement_catalog_qualification.ost > catalog.log 2>&1
+          rc=$?
+          set -e
+          cat catalog.log
+          echo "Catalog variant exit: $rc; expectation: $EXPECT_CATALOG"
+          if [ "$EXPECT_CATALOG" = accept ]; then
+            test "$rc" -eq 0
+          else
+            test "$rc" -ne 0
+            grep -Ei 'catalog error|table.*does not exist|schema.*does not exist' catalog.log
+          fi
+      - name: Official OST targeted tests on new Core
+        if: matrix.expect_catalog == 'accept'
+        working-directory: core
+        run: uv run --project ost pytest ost/tests/test_expander.py ost/tests/test_expander_joins.py ost/tests/test_runner.py -q
