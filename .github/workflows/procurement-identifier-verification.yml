@@ -1,0 +1,107 @@
+# Isolated fork validation of existing community contribution; no upstream change.
+name: Procurement mapping identifier qualification
+on:
+  push:
+    branches: [ci/procurement-mapping-identifier-20261215]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: apache/ossie
+            ref: 46a93eef02d449396b127e195529ab20cc87da3f
+            strict: 'no'
+          - repository: purvaja10-source/ossie
+            ref: 44ec34c34dea843092e7e1c5aa088bdcd3b32b9c
+            strict: 'yes'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: case
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.12.19'
+      - name: Validate original and controlled synthetic compound and inherited identifiers
+        working-directory: core
+        env:
+          STRICT: ${{ matrix.strict }}
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          uv run --no-project --with pyyaml python - <<'PY'
+          import copy, os, shutil, subprocess
+          from pathlib import Path
+          import yaml
+          prefix="procurement_fulfillment"
+          source=Path("../case/examples")
+          ontology=source/f"{prefix}.ontology.yaml"
+          mapping=source/f"{prefix}.mapping.yaml"
+          semantic=source/f"{prefix}.semantic_model.yaml"
+          o0=yaml.safe_load(ontology.read_text())
+          m0=yaml.safe_load(mapping.read_text())
+          # These identifier changes are synthetic controls, NOT a proposed real procurement key.
+          def run(path,schema):
+              p=subprocess.run(["uv","run","--no-project","validation/validate.py",str(path),"--schema",schema],capture_output=True,text=True)
+              return p.returncode,p.stdout+p.stderr
+          def validate_case(name,variant=None,mutation=None):
+              root=Path("examples/.identifier_qualification")/name
+              root.mkdir(parents=True,exist_ok=True)
+              o,m=copy.deepcopy(o0),copy.deepcopy(m0)
+              if variant:
+                  entity=next(c for c in o["concepts"] if c["name"]=="PurchaseOrderLine")
+                  entity["identify_by"]=["id","supplier_code"]
+                  mm=next(c for c in m["concept_mappings"] if c["concept"]=="PurchaseOrderLine")
+                  refs=[{"relationship":"id","expression":"order_lines.line_id"},
+                        {"relationship":"supplier_code","expression":"order_lines.supplier_code"}]
+                  mm["object_mappings"]=[{"referent_mappings":copy.deepcopy(refs)}]
+                  mm["link_mappings"][0]["object_mapping"]={"referent_mappings":copy.deepcopy(refs)}
+                  if variant=="inherited":
+                      o["concepts"].append({"name":"SpecialPurchaseOrderLine","type":"EntityType","extends":["PurchaseOrderLine"]})
+                      mm["concept"]="SpecialPurchaseOrderLine"
+                  if mutation=="missing":
+                      mm["object_mappings"][0]["referent_mappings"].pop()
+                  if mutation=="outside":
+                      mm["object_mappings"][0]["referent_mappings"].append({"relationship":"status","expression":"order_lines.status"})
+                  if mutation=="link_missing":
+                      mm["link_mappings"][0]["object_mapping"]["referent_mappings"].pop()
+              op=root/ontology.name
+              mp=root/mapping.name
+              if variant:
+                  op.write_text(yaml.safe_dump(o,sort_keys=False))
+                  mp.write_text(yaml.safe_dump(m,sort_keys=False))
+              else:
+                  shutil.copyfile(ontology,op)
+                  shutil.copyfile(mapping,mp)
+              shutil.copyfile(semantic,root/semantic.name)
+              rc,log=run(op,"ontology/ontology.json")
+              print(name,"ONTOLOGY",rc,log,flush=True)
+              assert rc==0,(name,log)
+              rc,log=run(mp,"ontology/mapping.json")
+              print(name,"MAPPING",rc,log,flush=True)
+              strict=os.environ["STRICT"]=="yes"
+              expected_reject=bool(mutation) and strict
+              assert (rc!=0)==expected_reject,(name,rc,expected_reject,log)
+              if expected_reject:
+                  needle="not part of the identifier" if mutation=="outside" else "part of the identifier"
+                  assert needle in log and "supplier_code" in log,(name,log)
+          validate_case("original")
+          for variant in ["compound","inherited"]:
+              validate_case(variant,variant)
+              for mutation in ["missing","outside","link_missing"]:
+                  validate_case(variant+"_"+mutation,variant,mutation)
+          print("IDENTIFIER_MATRIX_PASS: 9 cases")
+          PY
