@@ -1,0 +1,84 @@
+name: Action schema reference isolation probe
+on:
+  push:
+    branches: [ci/action-schema-reference-20261216]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Integrate fixed Core
+        run: |
+          git fetch --no-tags https://github.com/apache/ossie.git 225f0d1b666db3e32137b899aff8777097f5d960
+          git -c user.name=Verification -c user.email=verification@example.invalid merge --no-ff --no-commit FETCH_HEAD
+          git write-tree
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Offline schema registry controls and version drift probe
+        run: |
+          uv run --no-project --with pyyaml --with jsonschema python - <<'PY'
+          import copy
+          import json
+          from pathlib import Path
+          import yaml
+          from jsonschema import Draft202012Validator
+          from referencing import Registry, Resource
+
+          paths = ["core-spec/ossie-schema.json", "ontology/ontology.json",
+                   "ontology/mapping.json", "core-spec/actions.json", "core-spec/binding.json"]
+          schemas = {p: json.loads(Path(p).read_text()) for p in paths}
+          prefix = "https://raw.githubusercontent.com/apache/ossie/main/"
+          def registry(items):
+              entries = []
+              for p, schema in items.items():
+                  resource = Resource.from_contents(schema)
+                  entries.extend([(schema["$id"], resource), (prefix+p, resource)])
+              return Registry().with_resources(entries)
+          def errors(schema, doc, resources):
+              return sorted((list(e.absolute_path), e.message) for e in
+                            Draft202012Validator(schema, registry=registry(resources)).iter_errors(doc))
+          def version_copy(obj, v):
+              return json.loads(json.dumps(obj).replace("0.3.0.dev0", v))
+
+          # Reproduce issue #1057 on the actual existing embedded flights example.
+          flights = yaml.safe_load(Path("examples/flights.yaml").read_text())
+          release = version_copy(schemas, "0.3.0")
+          later = version_copy(schemas, "0.4.0.dev0")
+          release_flights = version_copy(flights, "0.3.0")
+          good = errors(release[paths[1]], release_flights, release)
+          mixed = dict(release)
+          mixed[paths[0]] = later[paths[0]]
+          bad = errors(release[paths[1]], release_flights, mixed)
+          print("issue_1057_release_registry_errors", good)
+          print("issue_1057_mixed_registry_errors", bad)
+          assert not good
+          assert bad and any("0.4.0.dev0" in msg for _, msg in bad)
+          # Exact procurement Action/binding documents under a pinned local registry.
+          fixture_dir = Path("validation/tests/fixtures/procurement_actions")
+          for host in ("semantic", "ontology"):
+              for suffix, schema_path in (("actions.yaml", paths[3]), ("binding.mock.yaml", paths[4])):
+                  name = f"procurement.{host}.{suffix}"
+                  doc = yaml.safe_load((fixture_dir/name).read_text())
+                  actual = errors(schemas[schema_path], doc, schemas)
+                  print("pinned_registry", name, actual)
+                  assert not actual
+          # Synthetic future dependency change, not an actual announced Core change:
+          # prove the Action schema's external DataType reference is sensitive to drift.
+          changed = copy.deepcopy(schemas)
+          changed[paths[0]]["$defs"]["DataType"]["enum"].remove("String")
+          doc = yaml.safe_load((fixture_dir/"procurement.semantic.actions.yaml").read_text())
+          observed = errors(schemas[paths[3]], doc, changed)
+          print("synthetic_dependency_change_errors", observed)
+          assert observed and any("String" in msg for _, msg in observed)
+          print("PASS: pinned four action/binding documents; release mismatch negative control; synthetic dependency drift control")
+          PY
