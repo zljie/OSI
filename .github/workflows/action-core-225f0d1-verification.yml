@@ -2,7 +2,7 @@
 name: Action candidate latest Core verification
 on:
   push:
-    branches: [ci/action-core-225f0d1-20261216]
+    branches: [ci/action-core-76447d5-20261218]
 permissions:
   contents: read
 jobs:
@@ -17,11 +17,11 @@ jobs:
           fetch-depth: 0
       - name: Integrate pinned upstream without modifying the original candidate
         run: |
-          git fetch --no-tags https://github.com/apache/ossie.git 225f0d1b666db3e32137b899aff8777097f5d960
+          git fetch --no-tags https://github.com/apache/ossie.git 76447d522a285171110f30c3ab734b4f925ff181
           git -c user.name='Verification' -c user.email='verification@example.invalid' merge --no-ff --no-commit FETCH_HEAD
           git diff --check --cached
           git write-tree
-          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core 225f0d1'
+          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core 76447d5'
 
       - name: Source identity
         run: |
