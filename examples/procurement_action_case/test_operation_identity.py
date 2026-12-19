@@ -116,5 +116,30 @@ class OperationIdentityTests(unittest.TestCase):
         self.assert_no_write_rejection('SUPPLIER_NOT_AUTHORIZED', lambda:self.invoke(envelope=test_context(supplier_scope=['V02'])))
 
 
+    def test_binding_reference_must_resolve_to_loaded_actions_document(self):
+        for host, other in (('semantic', 'ontology'), ('ontology', 'semantic')):
+            filename = f'procurement.{host}.binding.mock.yaml'
+            original = (self.fixtures / filename).read_text()
+            for iri in (f'./procurement.{other}.actions.yaml', '../outside.actions.yaml', 'https://example.invalid/actions.yaml'):
+                with self.subTest(host=host, iri=iri):
+                    try:
+                        self.edit(filename, lambda d: d['actions_ref'].update({'iri': iri}))
+                        self.assert_no_write_rejection('HOST_REFERENCE_INVALID', lambda: self.invoke(host))
+                    finally:
+                        (self.fixtures / filename).write_text(original)
+
+    def test_duplicate_selected_action_or_binding_is_not_dispatched(self):
+        for host in ('semantic', 'ontology'):
+            for suffix in ('actions.yaml', 'binding.mock.yaml'):
+                filename = f'procurement.{host}.{suffix}'
+                original = (self.fixtures / filename).read_text()
+                with self.subTest(host=host, document=suffix):
+                    try:
+                        self.edit(filename, lambda d: d['actions'].append(copy.deepcopy(d['actions'][0])))
+                        self.assert_no_write_rejection('NOT_PERFORMABLE', lambda: self.invoke(host))
+                    finally:
+                        (self.fixtures / filename).write_text(original)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
