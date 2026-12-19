@@ -24,6 +24,7 @@ from pathlib import Path
 
 import yaml
 
+from check_contract import check_contract
 from simulator import FIX, MockConsumer, Rejected, UnknownOutcome, request_params, test_context
 
 
@@ -120,10 +121,21 @@ class OperationIdentityTests(unittest.TestCase):
         for host, other in (('semantic', 'ontology'), ('ontology', 'semantic')):
             filename = f'procurement.{host}.binding.mock.yaml'
             original = (self.fixtures / filename).read_text()
-            for iri in (f'./procurement.{other}.actions.yaml', '../outside.actions.yaml', 'https://example.invalid/actions.yaml'):
+            for iri in (f'./procurement.{other}.actions.yaml', '../outside.actions.yaml',
+                        'https://example.invalid/actions.yaml', None):
                 with self.subTest(host=host, iri=iri):
                     try:
-                        self.edit(filename, lambda d: d['actions_ref'].update({'iri': iri}))
+                        self.consumer = MockConsumer(self.fixtures)
+                        if iri is None:
+                            self.edit(filename, lambda d: d['actions_ref'].pop('iri'))
+                        else:
+                            self.edit(filename, lambda d: d['actions_ref'].update({'iri': iri}))
+                        actions = yaml.safe_load((self.fixtures / f'procurement.{host}.actions.yaml').read_text())
+                        profile = yaml.safe_load((self.fixtures / filename).read_text())
+                        host_file = 'procurement.semantic_model.yaml' if host == 'semantic' else 'procurement.ontology.yaml'
+                        document = yaml.safe_load((self.fixtures / host_file).read_text())
+                        self.assertIn('LOCAL_BINDING_REFERENCE_UNSUPPORTED',
+                                      [code for code, _ in check_contract(actions, profile, document)])
                         self.assert_no_write_rejection('HOST_REFERENCE_INVALID', lambda: self.invoke(host))
                     finally:
                         (self.fixtures / filename).write_text(original)
@@ -135,10 +147,44 @@ class OperationIdentityTests(unittest.TestCase):
                 original = (self.fixtures / filename).read_text()
                 with self.subTest(host=host, document=suffix):
                     try:
+                        self.consumer = MockConsumer(self.fixtures)
                         self.edit(filename, lambda d: d['actions'].append(copy.deepcopy(d['actions'][0])))
                         self.assert_no_write_rejection('NOT_PERFORMABLE', lambda: self.invoke(host))
                     finally:
                         (self.fixtures / filename).write_text(original)
+
+    def test_normalized_local_reference_is_accepted(self):
+        for host in ('semantic', 'ontology'):
+            self.consumer = MockConsumer(self.fixtures)
+            filename = f'procurement.{host}.binding.mock.yaml'
+            original = (self.fixtures / filename).read_text()
+            with self.subTest(host=host):
+                try:
+                    self.edit(filename, lambda d: d['actions_ref'].update(
+                        {'iri': f'././procurement.{host}.actions.yaml'}))
+                    self.assertEqual(self.invoke(host)['status'], 'pending')
+                    self.assertEqual(self.consumer.write_count, 1)
+                finally:
+                    (self.fixtures / filename).write_text(original)
+
+    def test_wrong_binding_cannot_withdraw_pending_review(self):
+        for host, other in (('semantic', 'ontology'), ('ontology', 'semantic')):
+            self.consumer = MockConsumer(self.fixtures)
+            first = self.invoke(host)
+            filename = f'procurement.{host}.binding.mock.yaml'
+            original = (self.fixtures / filename).read_text()
+            with self.subTest(host=host):
+                try:
+                    self.edit(filename, lambda d: d['actions_ref'].update(
+                        {'iri': f'./procurement.{other}.actions.yaml'}))
+                    params = {'request_id' if host == 'semantic' else 'review_request':
+                              first['request_id'], 'reason': 'withdraw'}
+                    self.assert_no_write_rejection('HOST_REFERENCE_INVALID', lambda:
+                        self.consumer.dispatch(host, 'WithdrawOverReceiptReview', params,
+                                               test_context(key='withdraw-B')))
+                    self.assertEqual(self.consumer.requests[first['request_id']]['status'], 'pending')
+                finally:
+                    (self.fixtures / filename).write_text(original)
 
 
 if __name__ == '__main__':

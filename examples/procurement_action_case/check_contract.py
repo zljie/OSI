@@ -192,6 +192,20 @@ def check_contract(doc, profile, host, input_schemas=None):
 
     if profile.get('actions_ref', {}).get('name') != doc.get('name'):
         add('A3', 'Binding references the wrong actions document.')
+    # The sample checker knows the local document layout, unlike a general
+    # Actions consumer that can resolve arbitrary IRIs.
+    binding_ref = profile.get('actions_ref', {})
+    iri = binding_ref.get('iri') if isinstance(binding_ref, dict) else None
+    expected_actions = (FIX / ('procurement.semantic.actions.yaml' if is_model else
+                               'procurement.ontology.actions.yaml')).resolve()
+    try:
+        local_binding = (isinstance(iri, str) and bool(iri.strip())
+                         and not Path(iri).is_absolute()
+                         and (FIX / iri).resolve() == expected_actions)
+    except (OSError, ValueError, RuntimeError):
+        local_binding = False
+    if not local_binding:
+        add('LOCAL_BINDING_REFERENCE_UNSUPPORTED', 'This fixture binding must refer to its local Actions document.')
     bound = [a.get('name') for a in profile.get('actions', [])]
     if len(bound) != len(set(bound)) or any(n not in action_names for n in bound):
         add('A3', 'Binding names unknown or repeated action.')
