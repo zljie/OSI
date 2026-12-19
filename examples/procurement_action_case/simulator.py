@@ -34,7 +34,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 FIX = ROOT / 'fixtures'
-CONSUMER_REVISION = 'local-demo-3'
+CONSUMER_REVISION = 'local-demo-4'
 DEFINITION_SOURCE = 'actions-draft=1cb756f3e77a754121fb3d966cab7af2d7d91552'
 
 
@@ -110,6 +110,83 @@ class MockConsumer:
         if envelope.get('expected_revision') != entity.get('revision'):
             raise Rejected('STALE_REVISION')
 
+    @staticmethod
+    def _check_target_identity(host, action, target, host_document):
+        """Fail closed on an identity contract this scalar mock cannot implement.
+
+        This is a local consumer capability check, not an Actions specification
+        rule. A unique match in a small sample cannot establish that an identifier
+        is complete under an edited host model.
+        """
+        def reject():
+            raise Rejected('TARGET_IDENTITY_UNSUPPORTED')
+
+        # Both operations depend on line identity; the created/retrieved review
+        # request also uses a single stable identifier in this demonstration.
+        def named(items, name):
+            if not isinstance(items, list):
+                reject()
+            matches = [x for x in items if isinstance(x, dict) and x.get('name') == name]
+            if len(matches) != 1:
+                reject()
+            return matches[0]
+
+        if host == 'semantic':
+            for dataset_name, key in (('order_lines', 'line_id'), ('review_requests', 'request_id')):
+                dataset = named(host_document.get('datasets'), dataset_name)
+                field = named(dataset.get('fields'), key)
+                if field.get('datatype') != 'String':
+                    reject()
+                unique_keys = dataset.get('unique_keys', [])
+                if not isinstance(unique_keys, list):
+                    reject()
+                if dataset.get('primary_key') != [key] and [key] not in unique_keys:
+                    reject()
+            projection_key = 'field'
+            bindings = {
+                'RequestOverReceiptReview': ('line_id', 'order_lines.line_id', 'request_over_receipt_review', 'purchase_order_line_id'),
+                'WithdrawOverReceiptReview': ('request_id', 'review_requests.request_id', 'withdraw_over_receipt_review', 'review_request_id'),
+            }
+        else:
+            concepts = host_document.get('concepts')
+            for name, value_type in (('PurchaseOrderLine', 'String'), ('OverReceiptReviewRequest', 'ReviewRequestId')):
+                entity = named(concepts, name)
+                if (entity.get('type') != 'EntityType' or entity.get('extends') or
+                        entity.get('identify_by') != ['id']):
+                    reject()
+                identifier = named(entity.get('relationships'), 'id')
+                if (identifier.get('multiplicity') != 'OneToOne' or
+                        identifier.get('roles') != [{'concept': value_type}]):
+                    reject()
+            request_id = named(concepts, 'ReviewRequestId')
+            if request_id.get('type') != 'ValueType' or request_id.get('extends') != ['String']:
+                reject()
+            projection_key = 'concept'
+            bindings = {
+                'RequestOverReceiptReview': ('order_line', 'PurchaseOrderLine', 'request_over_receipt_review', 'purchase_order_line_id'),
+                'WithdrawOverReceiptReview': ('review_request', 'OverReceiptReviewRequest', 'withdraw_over_receipt_review', 'review_request_id'),
+            }
+        expected = bindings.get(action.get('name'))
+        if expected is None:
+            reject()
+        parameter, projection, tool, wire_name = expected
+        if target.get('tool') != tool:
+            reject()
+        params = action.get('parameters')
+        if not isinstance(params, list) or len(params) != 2:
+            reject()
+        identity = named(params, parameter)
+        reason = named(params, 'reason')
+        if identity.get(projection_key) != projection:
+            reject()
+        if reason.get('datatype' if host == 'semantic' else 'concept') != 'String':
+            reject()
+        mapping = target.get('parameter_map', {})
+        if not isinstance(mapping, dict) or set(mapping) - {parameter, 'reason'}:
+            reject()
+        if mapping.get(parameter, parameter) != wire_name or mapping.get('reason', 'reason') != 'reason':
+            reject()
+
     def _load_operation(self, host, action_name):
         """Read one definition snapshot and compute its local content revision.
 
@@ -140,6 +217,7 @@ class MockConsumer:
         schema = json.loads((self.fixture_root / 'mcp_input_schemas.json').read_text()).get(target.get('tool'))
         if schema is None:
             raise Rejected('TARGET_SCHEMA_UNAVAILABLE')
+        self._check_target_identity(host, action, target, host_document)
         definition = {
             'actions_document': document, 'host_document': host_document,
             'binding_profile': profile, 'target_input_schema': schema,
