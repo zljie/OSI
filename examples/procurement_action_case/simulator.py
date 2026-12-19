@@ -34,7 +34,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 FIX = ROOT / 'fixtures'
-CONSUMER_REVISION = 'local-demo-4'
+CONSUMER_REVISION = 'local-demo-5'
 DEFINITION_SOURCE = 'actions-draft=1cb756f3e77a754121fb3d966cab7af2d7d91552'
 
 
@@ -195,12 +195,27 @@ class MockConsumer:
         """
         if host not in {'semantic', 'ontology'}:
             raise Rejected('NOT_PERFORMABLE')
-        document = yaml.safe_load((self.fixture_root / f'procurement.{host}.actions.yaml').read_text())
+        document_file = (self.fixture_root / f'procurement.{host}.actions.yaml').resolve()
+        document = yaml.safe_load(document_file.read_text())
         profile = yaml.safe_load((self.fixture_root / f'procurement.{host}.binding.mock.yaml').read_text())
-        action = next((a for a in document['actions'] if a['name'] == action_name), None)
-        binding = next((a for a in profile['actions'] if a['name'] == action_name), None)
-        if action is None or binding is None:
+        # The finite local consumer only loads a known local Actions document.
+        # A matching name cannot override a reference to a different document.
+        ref = profile.get('actions_ref')
+        iri = ref.get('iri') if isinstance(ref, dict) else None
+        try:
+            matches_document = (isinstance(iri, str) and bool(iri.strip())
+                                and not Path(iri).is_absolute()
+                                and document_file.is_relative_to(self.fixture_root.resolve())
+                                and (self.fixture_root / iri).resolve() == document_file)
+        except (OSError, ValueError, RuntimeError):
+            matches_document = False
+        if not matches_document:
+            raise Rejected('HOST_REFERENCE_INVALID')
+        actions = [a for a in document['actions'] if a['name'] == action_name]
+        bindings = [a for a in profile['actions'] if a['name'] == action_name]
+        if len(actions) != 1 or len(bindings) != 1:
             raise Rejected('NOT_PERFORMABLE')
+        action, binding = actions[0], bindings[0]
         if any(p.get('required') is False or 'default' in p for p in action.get('parameters', [])):
             raise Rejected('PARAMETER_MODE_UNSUPPORTED')
         host_key = 'semantic_model_ref' if host == 'semantic' else 'ontology_ref'
