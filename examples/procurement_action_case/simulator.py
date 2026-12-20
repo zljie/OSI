@@ -34,7 +34,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 FIX = ROOT / 'fixtures'
-CONSUMER_REVISION = 'local-demo-6'
+CONSUMER_REVISION = 'local-demo-7'
 DEFINITION_SOURCE = 'actions-draft=1cb756f3e77a754121fb3d966cab7af2d7d91552'
 
 
@@ -95,8 +95,17 @@ class MockConsumer:
         return matches[0]
 
     def _check_context(self, envelope):
-        if not envelope.get('actor_id') or 'procurement_buyer' not in envelope.get('roles', []):
+        actor = envelope.get('actor_id')
+        roles = envelope.get('roles')
+        if (not isinstance(actor, str) or not actor.strip()
+                or not isinstance(roles, list)
+                or not all(isinstance(role, str) and role.strip() for role in roles)
+                or 'procurement_buyer' not in roles):
             raise Rejected('NOT_AUTHORIZED')
+        scope = envelope.get('supplier_scope')
+        if (not isinstance(scope, list)
+                or not all(isinstance(supplier, str) and supplier.strip() for supplier in scope)):
+            raise Rejected('SUPPLIER_NOT_AUTHORIZED')
         if not isinstance(envelope.get('idempotency_key'), str) or not envelope['idempotency_key'].strip():
             raise Rejected('IDEMPOTENCY_KEY_REQUIRED')
         if not self.rule_evaluator_available:
@@ -348,6 +357,11 @@ class MockConsumer:
         envelope is trusted test context. It is NOT a proposed Actions field and does
         not represent a real authenticated caller, durable idempotency or a real API.
         """
+        if not isinstance(envelope, dict):
+            raise Rejected('NOT_AUTHORIZED')
+        # Capture the trusted local caller context once, rather than holding
+        # a reference to caller-owned mutable role/supplier lists.
+        envelope = copy.deepcopy(envelope)
         action, target, schema, operation_ref = self._load_operation(host, action_name)
         expected_definition = envelope.get('expected_definition_revision')
         if expected_definition is not None and expected_definition != operation_ref['definition_revision']:
