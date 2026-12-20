@@ -34,7 +34,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 FIX = ROOT / 'fixtures'
-CONSUMER_REVISION = 'local-demo-5'
+CONSUMER_REVISION = 'local-demo-6'
 DEFINITION_SOURCE = 'actions-draft=1cb756f3e77a754121fb3d966cab7af2d7d91552'
 
 
@@ -187,6 +187,88 @@ class MockConsumer:
         if mapping.get(parameter, parameter) != wire_name or mapping.get('reason', 'reason') != 'reason':
             reject()
 
+    @staticmethod
+    def _check_executable_contract(host, action, document, governance):
+        """Reject revisions the hard-coded evaluator cannot implement.
+
+        Content hashes prevent stale receipt replay, but they do not implement
+        changed rules. This deliberately finite adapter recognises only the
+        executable portions of its two sample operations. Descriptive edits are
+        allowed. No general-purpose expression evaluation or authority is implied.
+        """
+        def reject():
+            raise Rejected('EXECUTION_CONTRACT_UNSUPPORTED')
+
+        if host == 'semantic':
+            object_key, field_key = 'dataset', 'fields'
+            target_object = 'review_requests'
+            request_rule = {
+                'name': 'OrderLineRequiresOverReceiptReview',
+                'datasets': ['order_lines'],
+                'expression': {'sql': "order_lines.status = 'confirmed' AND order_lines.accepted_qty > 1.05 * order_lines.ordered_qty"},
+            }
+            pending_rule = {
+                'name': 'ReviewIsPending', 'datasets': ['review_requests'],
+                'expression': {'sql': "review_requests.status = 'pending'"},
+            }
+        else:
+            object_key, field_key = 'concept', 'relationships'
+            target_object = 'OverReceiptReviewRequest'
+            request_rule = {
+                'name': 'OrderLineRequiresOverReceiptReview',
+                'concepts': ['PurchaseOrderLine'],
+                'expression': "PurchaseOrderLine.status == 'confirmed' and PurchaseOrderLine.accepted_quantity > 1.05 * PurchaseOrderLine.ordered_quantity",
+            }
+            pending_rule = {
+                'name': 'ReviewIsPending', 'concepts': ['OverReceiptReviewRequest'],
+                'expression': "OverReceiptReviewRequest.status == 'pending'",
+            }
+
+        def authority(name, uri):
+            return {'name': name, 'external_ref': {'uri': uri, 'version': 'local-demo-1'}}
+
+        if action.get('name') == 'RequestOverReceiptReview':
+            expected = [request_rule, authority('RequesterMayRequestReview',
+                         'urn:example:procurement:request-review-authority')]
+            effects = [{object_key: target_object, 'operation': 'create'}]
+        elif action.get('name') == 'WithdrawOverReceiptReview':
+            expected = [pending_rule, authority('RequesterMayWithdraw',
+                         'urn:example:procurement:withdraw-review-authority')]
+            effects = [{object_key: target_object, field_key: ['status'], 'operation': 'modify'}]
+        else:
+            reject()
+        expected_names = [item['name'] for item in expected]
+        preconditions = action.get('preconditions')
+        if (not isinstance(preconditions, list) or len(preconditions) != len(expected_names)
+                or not all(isinstance(x, str) for x in preconditions)
+                or sorted(preconditions) != sorted(expected_names)
+                or action.get('affects') != effects):
+            reject()
+        constraints = document.get('constraints')
+        if not isinstance(constraints, list):
+            reject()
+        for rule in expected:
+            matches = [item for item in constraints if isinstance(item, dict)
+                       and item.get('name') == rule['name']]
+            if len(matches) != 1:
+                reject()
+            actual = {k: v for k, v in matches[0].items() if k != 'description'}
+            if actual != rule:
+                reject()
+        if not isinstance(governance, dict):
+            reject()
+        threshold = governance.get('threshold')
+        if (not isinstance(threshold, dict)
+                or threshold.get('over_receipt_ratio') != '1.05'
+                or threshold.get('comparison') != 'strictly_greater'
+                or threshold.get('quantity_basis') != 'accepted cumulative quantity in base units'
+                or governance.get('caller_policy') != {
+                    'required_role': 'procurement_buyer',
+                    'supplier_scope': 'checked against target line',
+                    'withdrawal': 'original requester only; pending state only',
+                }):
+            reject()
+
     def _load_operation(self, host, action_name):
         """Read one definition snapshot and compute its local content revision.
 
@@ -233,11 +315,13 @@ class MockConsumer:
         if schema is None:
             raise Rejected('TARGET_SCHEMA_UNAVAILABLE')
         self._check_target_identity(host, action, target, host_document)
+        governance = yaml.safe_load((self.fixture_root / 'governance.local.yaml').read_text())
+        self._check_executable_contract(host, action, document, governance)
         definition = {
             'actions_document': document, 'host_document': host_document,
             'binding_profile': profile, 'target_input_schema': schema,
             'consumer_revision': CONSUMER_REVISION,
-            'governance_contract': yaml.safe_load((self.fixture_root / 'governance.local.yaml').read_text()),
+            'governance_contract': governance,
         }
         revision = hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         operation_ref = {
