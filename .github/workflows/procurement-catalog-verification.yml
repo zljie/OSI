@@ -1,48 +1,128 @@
-# Fork-only regression of the exact #876 merge candidate; no upstream mutation.
-name: Procurement 876 exact merge regression
+# Fork-only regression of new OST join/reference fixes against original procurement.
+name: Procurement OST relationship and reference isolation
 on:
   push:
-    branches: [ci/procurement-876-ost-verbose-20261221]
+    branches: [ci/procurement-ost-scope-20261222]
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 20
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: apache/ossie
+          ref: ac32edbe3ba1a3c888a22d1eb8a8268a85307860
+          fetch-depth: 0
+          persist-credentials: false
+          path: core
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: zljie/OSI
           ref: 03b57885cba33f3da51954864b67e2a16fce776f
           persist-credentials: false
+          path: procurement
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
+          python-version: '3.12'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.12.19"
-      - name: Pin and attest exact candidate
+          version: '0.12.19'
+      - name: Original source and reproduce on main
+        working-directory: core
         run: |
           set -euo pipefail
-          git rev-parse HEAD
-          git rev-parse HEAD^{tree}
-          test "$(git rev-parse HEAD)" = 03b57885cba33f3da51954864b67e2a16fce776f
-          test "$(git rev-parse HEAD^{tree})" = 9b1a6319db41286258a463d51f4d7198b200249a
-          sha256sum examples/procurement_fulfillment.*
-      - name: Full official validator, canonical validation and OST
-        run: make test-validation validate test-ost
-      - name: Procurement executable assertions with no skipped commands
+          mkdir -p ../evidence
+          git config user.name Verification
+          git config user.email verification@example.invalid
+          git fetch --no-tags origin refs/pull/1146/head refs/pull/1161/head
+          git rev-parse HEAD HEAD^{tree} | tee ../evidence/main.txt
+          cp ../procurement/examples/procurement_fulfillment.* examples/
+          sha256sum examples/procurement_fulfillment.* | tee ../evidence/procurement-before.sha
+          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost | tee ../evidence/procurement-main.log
+          grep -Fx 'ost: 1 script, 1 passed, 0 failed' ../evidence/procurement-main.log
+          ! grep -E '[1-9][0-9]* (commands? )?skipped' ../evidence/procurement-main.log
+          git show ed2aa235c4a5fec4ee72f4d8077261ac00a9f22c:ost/tests/test_relationship_keys.py > ost/tests/test_relationship_keys.py
+          git show 02b6f55b682d375658881bc45f6eec00fd7ebca5:ost/tests/test_expander.py > ost/tests/test_expander.py
+          set +e
+          uv run --project ost --locked pytest -q ost/tests/test_relationship_keys.py ost/tests/test_expander.py -k 'join_uses_the_declared_fields_on_both_sides or invalid_key_is_reported_only_when_the_join_is_needed or source_column_read_is_local_to_the_dataset_reference or source_column_read_in_one_alias_stays_out_of_another_row' 2>&1 | tee ../evidence/baseline-negative.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 1
+          grep -E '[1-9][0-9]* failed' ../evidence/baseline-negative.log
+          git restore ost/tests/test_expander.py
+          rm ost/tests/test_relationship_keys.py
+      - name: Independent procurement-valued controls and joint regression
+        working-directory: core
         run: |
           set -euo pipefail
-          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost 2>&1 | tee /tmp/procurement-ost.log
-          grep -Fx 'ost: 1 script, 1 passed, 0 failed' /tmp/procurement-ost.log
-          ! grep -E '[0-9]+ (commands? )?skipped' /tmp/procurement-ost.log
-          git diff --exit-code -- examples/procurement_fulfillment.ontology.yaml examples/procurement_fulfillment.semantic_model.yaml examples/procurement_fulfillment.mapping.yaml examples/procurement_fulfillment.ost
-      - name: Verify upstream verbose compliance and executable examples
-        run: |
-          uv run --project ost --locked ost -v -d compliance compliance/query
-          uv run --project ost --locked ost -v -d compliance compliance/wide_table
-          make test-examples
+          cat > /tmp/procurement_scope.py <<'PY'
+          import json, sys
+          import duckdb
+          from ossie import OssieSemanticModel
+          from ossie_ost.expander import Catalog, expand
+          from ossie_ost.lowering import lower
+          fixed = sys.argv[1] == "fixed"
+          def field(n, expr=None):
+              return {"name":n,"expression":{"sql":expr or n}}
+          for reverse in (False, True):
+              for shadow in (False, True):
+                  m={"version":"0.3.0.dev0","name":"p","datasets":[
+                      {"name":"lines","source":"raw_lines","primary_key":["line_id"],"fields":[field("line_id"),field("supplier_code"),field("accepted_qty"),field("ordered_qty")],"metrics":[{"name":"accepted","expression":{"sql":"SUM(accepted_qty)"}},{"name":"ordered","expression":{"sql":"SUM(ordered_qty)"}}]},
+                      {"name":"suppliers","source":"raw_suppliers","primary_key":["straße"],"fields":[field("straße","raw_key"),field("supplier_name")]}
+                  ]}
+                  rel={"name":"supplier","from":"lines","to":"suppliers","from_columns":["supplier_code"],"to_columns":["STRASSE"],"cardinality":"ManyToOne"}
+                  if reverse:
+                      rel["from"],rel["to"]=rel["to"],rel["from"]
+                      rel["from_columns"],rel["to_columns"]=rel["to_columns"],rel["from_columns"]
+                      rel["cardinality"]="OneToMany"
+                  m["relationships"]=[rel]
+                  result=lower(OssieSemanticModel.model_validate(m),json.dumps({"dimensions":["suppliers.supplier_name"],"metrics":["lines.accepted","lines.ordered"]}))
+                  sql=expand(result.sql,Catalog({"p":result.model},{}),generated=True)
+                  with duckdb.connect() as db:
+                      db.execute("CREATE TABLE raw_lines AS SELECT * FROM (VALUES ('A',1,90,100),('B',1,55,50)) AS t(line_id,supplier_code,accepted_qty,ordered_qty)")
+                      db.execute("CREATE TABLE raw_suppliers AS SELECT * FROM (VALUES (1,'North Supply'),(2,'South Supply')) AS t(raw_key,supplier_name)")
+                      if shadow: db.execute('ALTER TABLE raw_suppliers ADD COLUMN "STRASSE" INTEGER DEFAULT 3')
+                      try:
+                          rows=db.execute(sql).fetchall()
+                          print("JOIN",reverse,shadow,rows)
+                          if fixed: assert rows==[("North Supply",145,150)],rows
+                      except duckdb.BinderException as e:
+                          print("JOIN_BIND_ERROR",reverse,shadow,str(e))
+                          if fixed: raise
+          c=Catalog()
+          c.add_model("p", """
+          version: 0.3.0.dev0
+          name: p
+          datasets:
+            - name: lines
+              source: SELECT 'A' AS id, 90 AS qty UNION ALL SELECT 'B', 30 UNION ALL SELECT 'B', 25
+              fields:
+                - {name: id, expression: {sql: id}}
+              metrics:
+                - {name: accepted, expression: {sql: SUM(source.qty)}}
+          """)
+          with duckdb.connect() as db:
+              sql=expand("select count(distinct r), (select agg(accepted) from p.lines r) from p.lines r",c)
+              rows=db.execute(sql).fetchall()
+              print("REFERENCE",rows)
+              assert rows==([(2,145)] if fixed else [(3,145)]),rows
+          PY
+          uv run --project ost --locked python /tmp/procurement_scope.py main 2>&1 | tee ../evidence/independent-main.log
+          git merge --no-ff --no-edit ed2aa235c4a5fec4ee72f4d8077261ac00a9f22c
+          git merge --no-ff --no-edit 02b6f55b682d375658881bc45f6eec00fd7ebca5
+          git rev-parse HEAD HEAD^{tree} | tee ../evidence/joint-tree.txt
+          uv run --project ost --locked python /tmp/procurement_scope.py fixed 2>&1 | tee ../evidence/independent-fixed.log
+          uv run --project ost --locked pytest -q ost/tests --junitxml=../evidence/ost.xml 2>&1 | tee ../evidence/ost.log
+          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost | tee ../evidence/procurement-fixed.log
+          grep -Fx 'ost: 1 script, 1 passed, 0 failed' ../evidence/procurement-fixed.log
+          ! grep -E '[1-9][0-9]* (commands? )?skipped' ../evidence/procurement-fixed.log
+          sha256sum examples/procurement_fulfillment.* | tee ../evidence/procurement-after.sha
+          diff ../evidence/procurement-before.sha ../evidence/procurement-after.sha
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: procurement-ost-scope-evidence
+          path: evidence
+          retention-days: 90
