@@ -1,83 +1,48 @@
-# Fork-only regression; no upstream source mutation.
-name: Procurement OST catalog regression
+# Fork-only regression of the exact #876 merge candidate; no upstream mutation.
+name: Procurement 876 exact merge regression
 on:
   push:
-    branches: [ci/procurement-core-76447d5-20261218]
+    branches: [ci/procurement-876-ost-verbose-20261221]
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - core: 76447d522a285171110f30c3ab734b4f925ff181
-            expect_catalog: accept
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: zljie/OSI
+          ref: 03b57885cba33f3da51954864b67e2a16fce776f
           persist-credentials: false
-          path: case
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: apache/ossie
-          ref: ${{ matrix.core }}
-          persist-credentials: false
-          path: core
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.19"
-      - name: Original procurement source and baseline
-        working-directory: core
+      - name: Pin and attest exact candidate
         run: |
+          set -euo pipefail
           git rev-parse HEAD
           git rev-parse HEAD^{tree}
-          for file in ../case/examples/procurement_fulfillment.*; do
-            cp "$file" examples/
-            sha256sum "$file" "examples/$(basename "$file")"
-          done
-          uv run --no-project validation/validate.py examples/procurement_fulfillment.semantic_model.yaml
-          uv run --no-project validation/validate.py examples/procurement_fulfillment.ontology.yaml --schema ontology/ontology.json
-          uv run --no-project validation/validate.py examples/procurement_fulfillment.mapping.yaml --schema ontology/mapping.json
-          uv run --project ost ost -d examples examples/procurement_fulfillment.ost
-      - name: Qualified catalog variant with original business assertions unchanged
-        working-directory: core
-        env:
-          EXPECT_CATALOG: ${{ matrix.expect_catalog }}
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          p=Path("examples/procurement_fulfillment.ost")
-          s=p.read_text()
-          old="FROM procurement_fulfillment.order_lines\nWHERE"
-          assert s.count(old)==3, s.count(old)
-          # Only the two direct SELECT statements; the lowerer's expected SQL
-          # has a separate FROM followed by WHERE in the October assertion.
-          old2="FROM procurement_fulfillment.order_lines\nWHERE supplier_code"
-          old3="FROM procurement_fulfillment.order_lines\nWHERE line_id"
-          assert s.count(old2)==s.count(old3)==1
-          s=s.replace(old2,"FROM MEMORY.procurement_fulfillment.order_lines\nWHERE supplier_code")
-          s=s.replace(old3,"FROM MEMORY.procurement_fulfillment.order_lines\nWHERE line_id")
-          Path("examples/procurement_catalog_qualification.ost").write_text(s)
-          PY
-          set +e
-          uv run --project ost ost -d examples examples/procurement_catalog_qualification.ost > catalog.log 2>&1
-          rc=$?
-          set -e
-          cat catalog.log
-          echo "Catalog variant exit: $rc; expectation: $EXPECT_CATALOG"
-          if [ "$EXPECT_CATALOG" = accept ]; then
-            test "$rc" -eq 0
-          else
-            test "$rc" -ne 0
-            grep -Ei 'catalog error|table.*does not exist|schema.*does not exist' catalog.log
-          fi
-      - name: Official full validator and OST tests on new Core
-        if: matrix.expect_catalog == 'accept'
-        working-directory: core
+          test "$(git rev-parse HEAD)" = 03b57885cba33f3da51954864b67e2a16fce776f
+          test "$(git rev-parse HEAD^{tree})" = 9b1a6319db41286258a463d51f4d7198b200249a
+          sha256sum examples/procurement_fulfillment.*
+      - name: Full official validator, canonical validation and OST
         run: make test-validation validate test-ost
+      - name: Procurement executable assertions with no skipped commands
+        run: |
+          set -euo pipefail
+          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost 2>&1 | tee /tmp/procurement-ost.log
+          grep -Fx 'ost: 1 script, 1 passed, 0 failed' /tmp/procurement-ost.log
+          ! grep -E '[0-9]+ (commands? )?skipped' /tmp/procurement-ost.log
+          git diff --exit-code -- examples/procurement_fulfillment.ontology.yaml examples/procurement_fulfillment.semantic_model.yaml examples/procurement_fulfillment.mapping.yaml examples/procurement_fulfillment.ost
+      - name: Verify upstream verbose compliance and executable examples
+        run: |
+          uv run --project ost --locked ost -v -d compliance compliance/query
+          uv run --project ost --locked ost -v -d compliance compliance/wide_table
+          make test-examples
