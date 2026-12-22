@@ -1,5 +1,5 @@
 # Isolated fork verification only; not an upstream workflow contribution.
-name: Action candidate latest Core verification
+name: Action candidate latest Core verification (2026-12-22 pin)
 on:
   push:
     branches: [ci/action-core-76447d5-20261218]
@@ -17,11 +17,11 @@ jobs:
           fetch-depth: 0
       - name: Integrate pinned upstream without modifying the original candidate
         run: |
-          git fetch --no-tags https://github.com/apache/ossie.git 76447d522a285171110f30c3ab734b4f925ff181
+          git fetch --no-tags https://github.com/apache/ossie.git b4915765a8cf82b15a15a203201bd228cb869a95
           git -c user.name='Verification' -c user.email='verification@example.invalid' merge --no-ff --no-commit FETCH_HEAD
           git diff --check --cached
           git write-tree
-          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core 76447d5'
+          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core b491576'
 
       - name: Source identity
         run: |
