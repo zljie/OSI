@@ -1,5 +1,5 @@
-# Fork-only regression of new OST join/reference fixes against original procurement.
-name: Procurement OST relationship and reference isolation
+# Fork-only qualification, independent controls using synthetic procurement values.
+name: Procurement OST source identity and grader qualification
 on:
   push:
     branches: [ci/procurement-ost-scope-20261222]
@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: apache/ossie
-          ref: ac32edbe3ba1a3c888a22d1eb8a8268a85307860
+          ref: 58478883eb6e9e2bd99dacda30a116de0c269cbb
           fetch-depth: 0
           persist-credentials: false
           path: core
@@ -21,100 +21,93 @@ jobs:
         with:
           repository: zljie/OSI
           ref: 03b57885cba33f3da51954864b67e2a16fce776f
-          persist-credentials: false
           path: procurement
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: '0.12.19'
-      - name: Original source and reproduce on main
+      - name: Pin exact source and test merged primary key correction
         working-directory: core
         run: |
           set -euo pipefail
           mkdir -p ../evidence
           git config user.name Verification
           git config user.email verification@example.invalid
-          git fetch --no-tags origin refs/pull/1146/head refs/pull/1161/head
+          test "$(git rev-parse HEAD)" = 58478883eb6e9e2bd99dacda30a116de0c269cbb
+          git fetch --no-tags origin refs/pull/1183/head refs/pull/1185/head
           git rev-parse HEAD HEAD^{tree} | tee ../evidence/main.txt
           cp ../procurement/examples/procurement_fulfillment.* examples/
           sha256sum examples/procurement_fulfillment.* | tee ../evidence/procurement-before.sha
+          uv run --project ost --locked pytest -q ost/tests/test_expander.py -k 'join_counts_each_declared_primary_key_once or join_rejects_unresolved_primary_key' | tee ../evidence/primary-key.log
           uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost | tee ../evidence/procurement-main.log
           grep -Fx 'ost: 1 script, 1 passed, 0 failed' ../evidence/procurement-main.log
           ! grep -E '[1-9][0-9]* (commands? )?skipped' ../evidence/procurement-main.log
-          git show ed2aa235c4a5fec4ee72f4d8077261ac00a9f22c:ost/tests/test_relationship_keys.py > ost/tests/test_relationship_keys.py
-          git show 02b6f55b682d375658881bc45f6eec00fd7ebca5:ost/tests/test_expander.py > ost/tests/test_expander.py
-          set +e
-          uv run --project ost --locked pytest -q ost/tests/test_relationship_keys.py ost/tests/test_expander.py -k 'join_uses_the_declared_fields_on_both_sides or invalid_key_is_reported_only_when_the_join_is_needed or source_column_read_is_local_to_the_dataset_reference or source_column_read_in_one_alias_stays_out_of_another_row' 2>&1 | tee ../evidence/baseline-negative.log
-          rc=${PIPESTATUS[0]}
-          set -e
-          test "$rc" -eq 1
-          grep -E '[1-9][0-9]* failed' ../evidence/baseline-negative.log
-          git restore ost/tests/test_expander.py
-          rm ost/tests/test_relationship_keys.py
-      - name: Independent procurement-valued controls and joint regression
+      - name: Independent procurement value and source literal negative controls
         working-directory: core
         run: |
           set -euo pipefail
-          cat > /tmp/procurement_scope.py <<'PY'
+          cat > /tmp/source_identity.py <<'PY'
           import json, sys
+          from pathlib import Path
           import duckdb
-          from ossie import OssieSemanticModel
+          from ossie.models import OssieSemanticModel
           from ossie_ost.expander import Catalog, expand
           from ossie_ost.lowering import lower
+          sys.path.insert(0, str(Path.cwd() / "compliance/portability/grader"))
+          import grade
           fixed = sys.argv[1] == "fixed"
-          def field(n, expr=None):
-              return {"name":n,"expression":{"sql":expr or n}}
-          for reverse in (False, True):
-              for shadow in (False, True):
-                  m={"version":"0.3.0.dev0","name":"p","datasets":[
-                      {"name":"lines","source":"raw_lines","primary_key":["line_id"],"fields":[field("line_id"),field("supplier_code"),field("accepted_qty"),field("ordered_qty")],"metrics":[{"name":"accepted","expression":{"sql":"SUM(accepted_qty)"}},{"name":"ordered","expression":{"sql":"SUM(ordered_qty)"}}]},
-                      {"name":"suppliers","source":"raw_suppliers","primary_key":["straße"],"fields":[field("straße","raw_key"),field("supplier_name")]}
-                  ]}
-                  rel={"name":"supplier","from":"lines","to":"suppliers","from_columns":["supplier_code"],"to_columns":["STRASSE"],"cardinality":"ManyToOne"}
-                  if reverse:
-                      rel["from"],rel["to"]=rel["to"],rel["from"]
-                      rel["from_columns"],rel["to_columns"]=rel["to_columns"],rel["from_columns"]
-                      rel["cardinality"]="OneToMany"
-                  m["relationships"]=[rel]
-                  result=lower(OssieSemanticModel.model_validate(m),json.dumps({"dimensions":["suppliers.supplier_name"],"metrics":["lines.accepted","lines.ordered"]}))
-                  sql=expand(result.sql,Catalog({"p":result.model},{}),generated=True)
-                  with duckdb.connect() as db:
-                      db.execute("CREATE TABLE raw_lines AS SELECT * FROM (VALUES ('A',1,90,100),('B',1,55,50)) AS t(line_id,supplier_code,accepted_qty,ordered_qty)")
-                      db.execute("CREATE TABLE raw_suppliers AS SELECT * FROM (VALUES (1,'North Supply'),(2,'South Supply')) AS t(raw_key,supplier_name)")
-                      if shadow: db.execute('ALTER TABLE raw_suppliers ADD COLUMN "STRASSE" INTEGER DEFAULT 3')
-                      try:
-                          rows=db.execute(sql).fetchall()
-                          print("JOIN",reverse,shadow,rows)
-                          if fixed: assert rows==[("North Supply",145,150)],rows
-                      except duckdb.BinderException as e:
-                          print("JOIN_BIND_ERROR",reverse,shadow,str(e))
-                          if fixed: raise
-          c=Catalog()
-          c.add_model("p", """
-          version: 0.3.0.dev0
-          name: p
-          datasets:
-            - name: lines
-              source: SELECT 'A' AS id, 90 AS qty UNION ALL SELECT 'B', 30 UNION ALL SELECT 'B', 25
-              fields:
-                - {name: id, expression: {sql: id}}
-              metrics:
-                - {name: accepted, expression: {sql: SUM(source.qty)}}
-          """)
+          def dataset(name, source):
+              return {"name": name, "source": source,
+                  "fields": [{"name": c, "expression": {"sql": c}} for c in ("id", "v")],
+                  "metrics": [{"name":"total","expression":{"sql":"SUM(v)"}}],
+                  "primary_key":["id"]}
+          def execute(db, datasets, query):
+              model = OssieSemanticModel.model_validate({"version":"0.3.0.dev0","name":"m","datasets":datasets})
+              result=lower(model,json.dumps(query))
+              sql=expand(result.sql,Catalog({"m":result.model},{}),generated=True)
+              return db.execute(sql).fetchall(), sql
+          wrong=0
           with duckdb.connect() as db:
-              sql=expand("select count(distinct r), (select agg(accepted) from p.lines r) from p.lines r",c)
-              rows=db.execute(sql).fetchall()
-              print("REFERENCE",rows)
-              assert rows==([(2,145)] if fixed else [(3,145)]),rows
+              db.execute("CREATE TABLE orig AS SELECT * FROM (VALUES (1,90),(2,55)) t(id,v)")
+              db.execute("CREATE TABLE b_lines AS SELECT * FROM (VALUES (1,100),(2,50)) t(id,v)")
+              for source in ["b_lines", "SELECT * FROM b_lines", "main.b_lines"]:
+                  datasets=[dataset("lines","orig"),dataset("orders",source)]
+                  metrics=[{"metric":"lines.total","alias":"v"},"orders.total"]
+                  for reverse in [False,True]:
+                      rows,sql=execute(db,datasets,{"metrics":metrics[::-1] if reverse else metrics})
+                      target=[(150,145)] if reverse else [(145,150)]
+                      print("BRANCH",source,reverse,json.dumps(rows),json.dumps(target),sql)
+                      if rows!=target: wrong+=1
+                      if fixed or source=="main.b_lines": assert rows==target,(source,reverse,rows)
+              db.execute("CREATE TABLE purchases AS SELECT * FROM (VALUES ('V01',90),('V01',55),('v01',91)) t(supplier_code,v)")
+              def doc(name,source):
+                  return {"version":"0.3.0.dev0","name":"m","datasets":[{"name":name,"source":source,"fields":[{"name":"v","expression":{"sql":"v"}}]}],"metrics":[{"name":"accepted","expression":{"sql":f"SUM({name}.v)"}}]}
+              original="SELECT * FROM purchases WHERE supplier_code='V01'"
+              changed="SELECT * FROM purchases WHERE supplier_code='v01'"
+              totals=[db.execute("SELECT SUM(v) FROM ("+s+")").fetchone()[0] for s in (original,changed)]
+              assert totals==[145,91],totals
+              for src,expected in [(original,"cosmetic"),(changed,"review" if fixed else "cosmetic")]:
+                  report=grade.grade(doc("a",original),doc("b",src))
+                  finding=next(f for f in report.findings if f.name=="accepted")
+                  print("GRADER",src,finding.outcome,finding.detail,"totals",totals)
+                  assert finding.outcome==grade.REWRITTEN and finding.detail.startswith(expected),finding.detail
+          assert wrong==0 if fixed else wrong>0,wrong
+          print("BRANCH_WRONG",wrong)
           PY
-          uv run --project ost --locked python /tmp/procurement_scope.py main 2>&1 | tee ../evidence/independent-main.log
-          git merge --no-ff --no-edit ed2aa235c4a5fec4ee72f4d8077261ac00a9f22c
-          git merge --no-ff --no-edit 02b6f55b682d375658881bc45f6eec00fd7ebca5
+          uv run --project ost --locked python /tmp/source_identity.py main 2>&1 | tee ../evidence/independent-main.log
+      - name: Merge existing community candidates and repeat identical tests
+        working-directory: core
+        run: |
+          set -euo pipefail
+          git merge --no-ff --no-edit 683c632a949dbabf1887146d4132ba06dd179537
+          git merge --no-ff --no-edit d6ade090c71dce331481a94e8ebd05f86dc7958b
           git rev-parse HEAD HEAD^{tree} | tee ../evidence/joint-tree.txt
-          uv run --project ost --locked python /tmp/procurement_scope.py fixed 2>&1 | tee ../evidence/independent-fixed.log
-          uv run --project ost --locked pytest -q ost/tests --junitxml=../evidence/ost.xml 2>&1 | tee ../evidence/ost.log
+          uv run --project ost --locked python /tmp/source_identity.py fixed 2>&1 | tee ../evidence/independent-fixed.log
+          uv run --project ost --locked pytest -q ost/tests --junitxml=../evidence/ost.xml | tee ../evidence/ost.log
+          PYTHONPATH=compliance/portability/grader uv run --project ost --locked python -m pytest -q compliance/portability/grader/test_grade.py --junitxml=../evidence/grader.xml | tee ../evidence/grader.log
           uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost | tee ../evidence/procurement-fixed.log
           grep -Fx 'ost: 1 script, 1 passed, 0 failed' ../evidence/procurement-fixed.log
           ! grep -E '[1-9][0-9]* (commands? )?skipped' ../evidence/procurement-fixed.log
@@ -123,6 +116,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: procurement-ost-scope-evidence
+          name: procurement-source-identity-evidence
           path: evidence
           retention-days: 90
