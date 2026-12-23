@@ -1,5 +1,5 @@
 # Isolated fork verification only; not an upstream workflow contribution.
-name: Action candidate latest Core verification (2026-12-22 pin)
+name: Action candidate latest Core verification (2026-12-23 Action spec revision)
 on:
   push:
     branches: [ci/action-core-76447d5-20261218]
@@ -17,11 +17,11 @@ jobs:
           fetch-depth: 0
       - name: Integrate pinned upstream without modifying the original candidate
         run: |
-          git fetch --no-tags https://github.com/apache/ossie.git b4915765a8cf82b15a15a203201bd228cb869a95
+          git fetch --no-tags https://github.com/apache/ossie.git 58478883eb6e9e2bd99dacda30a116de0c269cbb
           git -c user.name='Verification' -c user.email='verification@example.invalid' merge --no-ff --no-commit FETCH_HEAD
           git diff --check --cached
           git write-tree
-          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core b491576'
+          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core 5847888'
 
       - name: Source identity
         run: |
@@ -60,3 +60,73 @@ jobs:
           uv run --no-project --with pyyaml --with jsonschema --with referencing python -m unittest discover -s examples/procurement_action_case -p 'test_*.py' -v
       - name: Simulate both hosts and preserve the real-service boundary
         run: uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/simulator.py
+      - name: Validate revised Action spec examples without changing author's pinned fixtures
+        run: |
+          git fetch --no-tags https://github.com/apache/ossie.git 19ada4bf1bb6aeb974d78d561f0a80fc27e6c98e
+          git show FETCH_HEAD:core-spec/actions.md > "$RUNNER_TEMP/actions-revised.md"
+          git rev-parse FETCH_HEAD
+          uv run --no-project --with pyyaml --with jsonschema --with sqlglot python - <<'PY'
+          import copy, importlib.util, json, os, re, shutil, tempfile
+          from pathlib import Path
+          import yaml
+          from jsonschema import Draft202012Validator
+          repo = Path.cwd()
+          source = Path(os.environ["RUNNER_TEMP"], "actions-revised.md").read_text()
+          section = source.split("## 6. End-to-End Example", 1)[1].split("## 7.", 1)[0]
+          blocks = re.findall(r"```yaml\n(.*?)```", section, re.S)
+          names = ["people.actions.yaml", "people_hr.actions.yaml", "people.binding.hr_saas.yaml", "people_hr.binding.hr_db_prod.yaml"]
+          assert len(blocks) == len(names)
+          spec = importlib.util.spec_from_file_location("ossie_validate", repo / "validation/validate.py")
+          validator = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(validator)
+          schemas = {n: json.loads((repo / "core-spec" / n).read_text()) for n in ["actions.json", "binding.json"]}
+          assert "7. **Provenance and authority.**" in source
+          def action(doc, name):
+              return next(a for a in doc["actions"] if a["name"] == name)
+          with tempfile.TemporaryDirectory() as td:
+              base = Path(td) / "examples"
+              shutil.copytree(repo / "examples", base)
+              old = {n: yaml.safe_load((base / n).read_text()) for n in names}
+              new = {n: yaml.safe_load(b) for n, b in zip(names, blocks)}
+              for n, b in zip(names, blocks):
+                  (base / n).write_text(b)
+              for n, doc in new.items():
+                  schema = schemas["binding.json" if "actions_ref" in doc else "actions.json"]
+                  errors = validator.validate_document(doc, schema, base)
+                  assert not errors, (n, errors)
+                  print("PASS actual revised spec fixture:", n)
+              for host, an, bn, actor in [
+                  ("ontology", names[0], names[2], "employee"),
+                  ("semantic", names[1], names[3], "employee_id"),
+              ]:
+                  old_params = {p["name"] for p in action(old[an], "ReinstateEmployee")["parameters"]}
+                  new_params = {p["name"] for p in action(new[an], "ReinstateEmployee")["parameters"]}
+                  forward_params = {p["name"] for p in action(new[an], "RecordEmployeeExit")["parameters"]}
+                  assert "exit_date" not in old_params
+                  assert new_params == {actor, "exit_date"} and new_params <= forward_params
+                  payloads = [{actor: "E7", "exit_date": d} for d in ("2025-06-30", "2026-06-30")]
+                  assert len({tuple(p[k] for k in sorted(old_params)) for p in payloads}) == 1
+                  assert len({tuple(p[k] for k in sorted(new_params)) for p in payloads}) == 2
+                  binding = action(new[bn], "ReinstateEmployee")["target"]
+                  bad = copy.deepcopy(new[bn])
+                  target = action(bad, "ReinstateEmployee")["target"]
+                  if host == "ontology":
+                      mapping = binding["mcp"]["parameter_map"]
+                      assert mapping == {"employee": "id", "exit_date": "effective_date"}
+                      schema = {"type":"object","properties":{"id":{"type":"string"},"effective_date":{"type":"string","format":"date"}},"required":["id","effective_date"],"additionalProperties":False}
+                      gate = Draft202012Validator(schema)
+                      for p in payloads:
+                          gate.validate({v:p[k] for k,v in mapping.items()})
+                      assert not gate.is_valid({"id":"E7"})
+                      target["mcp"]["parameter_map"]["wrong_date"] = target["mcp"]["parameter_map"].pop("exit_date")
+                      expected = "G3"
+                  else:
+                      stmt = binding["sql"]["statements"][0]
+                      assert re.findall(r"@(\w+)", stmt) == ["employee_id", "exit_date"]
+                      target["sql"]["statements"][0] = stmt.replace("@exit_date", "@wrong_date")
+                      expected = "G5"
+                  errors = validator.validate_document(bad, schemas["binding.json"], base)
+                  assert any(str(e).endswith("(" + expected + ")") for e in errors), errors
+                  print("PASS repeated exit identity, binding propagation and negative", host, expected)
+              print("PASS 4 revised documents, 2 identity comparisons, 2 validator negatives; mock schema only, no real HR calls")
+          PY
