@@ -103,6 +103,12 @@ jobs:
           def load(kind):
               return yaml.safe_load((p/f'procurement_fulfillment.{kind}.yaml').read_text())
           ontology, mapping, semantic = load('ontology'), load('mapping'), load('semantic_model')
+          assert mapping['version'] == ontology['version'] == semantic['version']
+          # The legacy embedded mapping wrapper inherits its version from the ontology.
+          # Keep the three canonical documents unchanged; adapt only their envelope.
+          mapping.pop('version')
+          assert mapping['ontology_ref']['name'] == ontology['name']
+          assert mapping['semantic_model_ref']['name'] == semantic['name']
           mapping.pop('ontology_ref'); mapping.pop('semantic_model_ref')
           mapping['semantic_model']=semantic
           ontology['ontology_mappings']=[mapping]
@@ -117,6 +123,19 @@ jobs:
           exported=OssieToSpecConverter.convert(model)
           out=p/'roundtrip.yaml'; out.write_text(exported.to_ossie_yaml())
           check(out)
+          # Assert source expressions remain bound to the same fields in the round trip.
+          before=yaml.safe_load(embedded.read_text())
+          after=yaml.safe_load(out.read_text())
+          def quantity_bindings(doc):
+              entries=doc['ontology_mappings'][0]['concept_mappings']
+              target=next(x for x in entries if x['concept']=='PurchaseOrderLine')
+              def walk(nodes):
+                  for node in nodes:
+                      yield node
+                      yield from walk(node.get('children',[]))
+              return {node['relationship']:node['object_mapping']['expression'] for node in walk(target['link_mappings']) if node.get('relationship') in ('ordered_quantity','accepted_quantity')}
+          expected={'ordered_quantity':'order_lines.ordered_qty','accepted_quantity':'order_lines.accepted_qty'}
+          assert quantity_bindings(before)==quantity_bindings(after)==expected
           print('Procurement quantity Integer fields preserved after actual SDK parse and round trip')
           PY
           git diff --exit-code
