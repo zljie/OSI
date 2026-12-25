@@ -42,6 +42,7 @@ jobs:
           done
           sha256sum /tmp/procurement/*.yaml | tee evidence/procurement-sha256.txt
           git show 8a02c2f55785e204309b5c4d78cd94c05646b83f:python/src/ossie/ontology/converter/spec_to_ossie/converter.py > python/src/ossie/ontology/converter/spec_to_ossie/converter.py
+          export UV_CACHE_DIR="$RUNNER_TEMP/ossie-baseline-cache"
           set +e
           uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/ontology/spec/test_parser.py -k 'integer_values_can_populate or mapping_does_not_implicitly' --junitxml=evidence/baseline.xml > evidence/baseline.log 2>&1
           rc=$?
@@ -59,10 +60,23 @@ jobs:
           assert not root.findall('.//error')
           PY
           git restore python/src/ossie/ontology/converter/spec_to_ossie/converter.py
+          git diff --exit-code
       - name: Fixed candidate SDK and validation
         shell: bash
         run: |
           set -euxo pipefail
+          export UV_CACHE_DIR="$RUNNER_TEMP/ossie-candidate-cache"
+          git diff --exit-code
+          uv run --with ./python python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          import ossie.ontology.converter.spec_to_ossie.converter as m
+          actual=Path(m.__file__).read_bytes()
+          expected=Path('python/src/ossie/ontology/converter/spec_to_ossie/converter.py').read_bytes()
+          assert actual == expected, (m.__file__,hashlib.sha256(actual).hexdigest(),hashlib.sha256(expected).hexdigest())
+          assert b'field.datatype is DataType.INTEGER and root.name == "Decimal"' in actual
+          print('Installed candidate source matches checked-out bytes',hashlib.sha256(actual).hexdigest())
+          PY
           uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/ --junitxml=evidence/sdk.xml | tee evidence/sdk.log
           uv run validation/test_validate.py | tee evidence/unittest.log
           uv run --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/ --junitxml=evidence/validation.xml | tee evidence/validation.log
@@ -78,6 +92,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
+          export UV_CACHE_DIR="$RUNNER_TEMP/ossie-candidate-cache"
           uv run --with ./python python - <<'PY' | tee evidence/procurement-runtime.log
           from pathlib import Path
           import yaml
