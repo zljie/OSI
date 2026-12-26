@@ -1,0 +1,189 @@
+# Isolated fork verification only; not an upstream workflow contribution.
+name: Fork qualification - Action and procurement Core e07c75a
+on:
+  push:
+    branches: [ci/action-procurement-core-20261226]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Integrate pinned upstream without modifying the original candidate
+        run: |
+          git fetch --no-tags https://github.com/apache/ossie.git e07c75abdc5b4d987f38239868189ca5e69644dd
+          git -c user.name='Verification' -c user.email='verification@example.invalid' merge --no-ff --no-commit FETCH_HEAD
+          git diff --check --cached
+          git write-tree
+          git -c user.name='Verification' -c user.email='verification@example.invalid' commit -m 'Isolated verification merge of Core e07c75a'
+
+      - name: Source identity
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Rebuild the complete synthetic case offline
+        run: |
+          uv run --no-project --with pyyaml python examples/procurement_action_case/build_fixtures.py
+          git diff --exit-code -- examples/procurement_action_case/fixtures examples/procurement_action_case/source_manifest.json
+          cmp core-spec/ossie-schema.json examples/procurement_action_case/schema/ossie-schema.json
+          # Preserve the original offline bundle; #1207 amended description text only.
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          old = json.loads(Path('examples/procurement_action_case/schema/ontology.json').read_text())
+          new = json.loads(Path('ontology/ontology.json').read_text())
+          def differences(a,b,path=()):
+              if isinstance(a,dict) and isinstance(b,dict) and a.keys()==b.keys():
+                  return [p for k in a for p in differences(a[k],b[k],path+(k,))]
+              if isinstance(a,list) and isinstance(b,list) and len(a)==len(b):
+                  return [p for i,(x,y) in enumerate(zip(a,b)) for p in differences(x,y,path+(i,))]
+              return [] if a==b else [path]
+          diff = differences(old,new)
+          assert len(diff)==5 and all(p[-1]=='description' for p in diff), diff
+          print('Confirmed exactly five description-only schema changes; original offline snapshot unchanged')
+          PY
+          cmp ontology/mapping.json examples/procurement_action_case/schema/mapping.json
+      - name: Verify six original case documents
+        run: uv run --no-project --with pyyaml python validation/tests/fixtures/procurement_actions/verify_fixture_identity.py
+      - name: Full official validator with candidate
+        run: make test-validation
+      - name: Author draft Actions tests
+        run: uv run --no-project --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/test_actions.py -v
+      - name: Canonical examples
+        run: make validate
+      - name: Both procurement hosts and both Actions bindings
+        run: |
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.semantic_model.yaml
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.actions.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.actions.yaml --schema core-spec/actions.json
+          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.binding.mock.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json
+      - name: Local target schemas, failures, idempotency and receipt isolation
+        run: |
+          uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/check_contract.py
+          uv run --no-project --with pyyaml --with jsonschema --with referencing python -m unittest discover -s examples/procurement_action_case -p 'test_*.py' -v
+      - name: Simulate both hosts and preserve the real-service boundary
+        run: uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/simulator.py
+      - name: Validate revised Action spec examples without changing author's pinned fixtures
+        run: |
+          git fetch --no-tags https://github.com/apache/ossie.git 19ada4bf1bb6aeb974d78d561f0a80fc27e6c98e
+          git show FETCH_HEAD:core-spec/actions.md > "$RUNNER_TEMP/actions-revised.md"
+          git rev-parse FETCH_HEAD
+          uv run --no-project --with pyyaml --with jsonschema --with sqlglot python - <<'PY'
+          import copy, importlib.util, json, os, re, shutil, tempfile
+          from pathlib import Path
+          import yaml
+          from jsonschema import Draft202012Validator
+          repo = Path.cwd()
+          source = Path(os.environ["RUNNER_TEMP"], "actions-revised.md").read_text()
+          section = source.split("## 6. End-to-End Example", 1)[1].split("## 7.", 1)[0]
+          blocks = re.findall(r"```yaml\n(.*?)```", section, re.S)
+          names = ["people.actions.yaml", "people_hr.actions.yaml", "people.binding.hr_saas.yaml", "people_hr.binding.hr_db_prod.yaml"]
+          assert len(blocks) == len(names)
+          spec = importlib.util.spec_from_file_location("ossie_validate", repo / "validation/validate.py")
+          validator = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(validator)
+          schemas = {n: json.loads((repo / "core-spec" / n).read_text()) for n in ["actions.json", "binding.json"]}
+          assert "7. **Provenance and authority.**" in source
+          def action(doc, name):
+              return next(a for a in doc["actions"] if a["name"] == name)
+          with tempfile.TemporaryDirectory() as td:
+              base = Path(td) / "examples"
+              shutil.copytree(repo / "examples", base)
+              old = {n: yaml.safe_load((base / n).read_text()) for n in names}
+              new = {n: yaml.safe_load(b) for n, b in zip(names, blocks)}
+              for n, b in zip(names, blocks):
+                  (base / n).write_text(b)
+              for n, doc in new.items():
+                  schema = schemas["binding.json" if "actions_ref" in doc else "actions.json"]
+                  errors = validator.validate_document(doc, schema, base)
+                  assert not errors, (n, errors)
+                  print("PASS actual revised spec fixture:", n)
+              for host, an, bn, actor in [
+                  ("ontology", names[0], names[2], "employee"),
+                  ("semantic", names[1], names[3], "employee_id"),
+              ]:
+                  old_params = {p["name"] for p in action(old[an], "ReinstateEmployee")["parameters"]}
+                  new_params = {p["name"] for p in action(new[an], "ReinstateEmployee")["parameters"]}
+                  forward_params = {p["name"] for p in action(new[an], "RecordEmployeeExit")["parameters"]}
+                  assert "exit_date" not in old_params
+                  assert new_params == {actor, "exit_date"} and new_params <= forward_params
+                  payloads = [{actor: "E7", "exit_date": d} for d in ("2025-06-30", "2026-06-30")]
+                  assert len({tuple(p[k] for k in sorted(old_params)) for p in payloads}) == 1
+                  assert len({tuple(p[k] for k in sorted(new_params)) for p in payloads}) == 2
+                  binding = action(new[bn], "ReinstateEmployee")["target"]
+                  bad = copy.deepcopy(new[bn])
+                  target = action(bad, "ReinstateEmployee")["target"]
+                  if host == "ontology":
+                      mapping = binding["mcp"]["parameter_map"]
+                      assert mapping == {"employee": "id", "exit_date": "effective_date"}
+                      schema = {"type":"object","properties":{"id":{"type":"string"},"effective_date":{"type":"string","format":"date"}},"required":["id","effective_date"],"additionalProperties":False}
+                      gate = Draft202012Validator(schema)
+                      for p in payloads:
+                          gate.validate({v:p[k] for k,v in mapping.items()})
+                      assert not gate.is_valid({"id":"E7"})
+                      target["mcp"]["parameter_map"]["wrong_date"] = target["mcp"]["parameter_map"].pop("exit_date")
+                      expected = "G3"
+                  else:
+                      stmt = binding["sql"]["statements"][0]
+                      assert re.findall(r"@(\w+)", stmt) == ["employee_id", "exit_date"]
+                      target["sql"]["statements"][0] = stmt.replace("@exit_date", "@wrong_date")
+                      expected = "G5"
+                  errors = validator.validate_document(bad, schemas["binding.json"], base)
+                  assert any(str(e).endswith("(" + expected + ")") for e in errors), errors
+                  print("PASS repeated exit identity, binding propagation and negative", host, expected)
+              print("PASS 4 revised documents, 2 identity comparisons, 2 validator negatives; mock schema only, no real HR calls")
+          PY
+
+  procurement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Current upstream plus unchanged canonical procurement artifacts
+        run: |
+          set -euxo pipefail
+          git fetch --no-tags https://github.com/apache/ossie.git e07c75abdc5b4d987f38239868189ca5e69644dd
+          git checkout --detach e07c75abdc5b4d987f38239868189ca5e69644dd
+          git fetch origin 03b57885cba33f3da51954864b67e2a16fce776f
+          for suffix in ontology.yaml semantic_model.yaml mapping.yaml ost; do
+            path="examples/procurement_fulfillment.$suffix"
+            git show "03b57885cba33f3da51954864b67e2a16fce776f:$path" > "$path"
+            test "$(git hash-object "$path")" = "$(git rev-parse "03b57885cba33f3da51954864b67e2a16fce776f:$path")"
+            git add "$path"
+          done
+          git -c user.name=Verification -c user.email=verification@example.invalid commit -m 'Verify canonical procurement files against fixed current Core'
+          git rev-parse HEAD HEAD^{tree}
+          git diff --check HEAD^ HEAD
+          sha256sum examples/procurement_fulfillment.*
+      - name: Official validator and canonical examples
+        run: |
+          make test-validation validate
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.semantic_model.yaml
+          uv run --no-project validation/validate.py examples/procurement_fulfillment.mapping.yaml --schema ontology/mapping.json
+      - name: Full official OST and unchanged procurement script
+        run: |
+          make test-ost
+          uv run --project ost --locked ost -v -d examples examples/procurement_fulfillment.ost
+          git diff --exit-code -- examples/procurement_fulfillment.*
