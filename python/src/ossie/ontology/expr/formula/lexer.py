@@ -136,6 +136,15 @@ class FormulaLexer:
 
     def t_ID(self, t):
         r"\w+"
+        # A newly introduced SQL keyword is still an existing identifier
+        # when used as a qualified dataset or field name.
+        new_keywords = {"CASE", "ELSE", "END", "IS", "NULL", "THEN", "WHEN"}
+        if t.value in new_keywords:
+            before = t.lexer.lexdata[:t.lexpos].rstrip()
+            after = t.lexer.lexdata[t.lexpos + len(t.value):].lstrip()
+            if before.endswith(".") or after.startswith("."):
+                t.type = "ID"
+                return t
         t.type = self.reserved.get(t.value, "ID")
         return t
 
