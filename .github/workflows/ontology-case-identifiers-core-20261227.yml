@@ -1,0 +1,76 @@
+# Isolated fork qualification. Not an upstream contribution.
+name: Core CASE parser and identifier compatibility qualification
+on:
+  push:
+    branches: [ci/ontology-case-identifiers-core-20261227]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UV_NO_CACHE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+      - name: Verify pinned candidate and editable SDK source
+        run: |
+          git rev-parse HEAD
+          git rev-parse HEAD^{tree}
+          git diff --check f756246ede24a68e780c164a0bbe7af6b4b8633c HEAD
+          uv sync --project python --locked
+          uv run --project python --locked python - <<'PY'
+          from pathlib import Path
+          import ossie.ontology.expr.formula.lexer as l
+          import ossie.ontology.expr.formula.parser as p
+          assert Path(l.__file__).resolve() == Path("python/src/ossie/ontology/expr/formula/lexer.py").resolve()
+          assert Path(p.__file__).resolve() == Path("python/src/ossie/ontology/expr/formula/parser.py").resolve()
+          print("Editable SDK source confirmed")
+          PY
+      - name: Existing Core and author port negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          l=python/src/ossie/ontology/expr/formula/lexer.py
+          p=python/src/ossie/ontology/expr/formula/parser.py
+          t=python/tests/ontology/expr/test_case_keyword_compatibility.py
+          trap 'git restore --source=HEAD -- "$l" "$p"' EXIT
+          git show f756246ede24a68e780c164a0bbe7af6b4b8633c:"$l" > "$l"
+          git show f756246ede24a68e780c164a0bbe7af6b4b8633c:"$p" > "$p"
+          uv run --project python --locked pytest "$t" -k legacy_qualified_names -q --junitxml="$RUNNER_TEMP/base.xml"
+          git show 00895ef9e576a140f675ef9aeb8c75bdfd292671:"$l" > "$l"
+          git show 00895ef9e576a140f675ef9aeb8c75bdfd292671:"$p" > "$p"
+          set +e
+          uv run --project python --locked pytest "$t" -k legacy_qualified_names -q --junitxml="$RUNNER_TEMP/author.xml"
+          status=$?
+          set -e
+          test "$status" = 1
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+          def counts(name):
+              root=ET.parse(Path(os.environ["RUNNER_TEMP"],name)).getroot()
+              s=root if root.tag=="testsuite" else root.find("testsuite")
+              return tuple(int(s.get(k,0)) for k in ("tests","failures","errors","skipped"))
+          assert counts("base.xml")== (28,0,0,0), counts("base.xml")
+          assert counts("author.xml")== (28,28,0,0), counts("author.xml")
+          print("Negative control: base 28 pass; port 28 expected failures; no skips or setup errors")
+          PY
+      - name: Fixed candidate and complete SDK regression
+        run: |
+          git diff --exit-code
+          uv run --project python --locked pytest python/tests/ontology/expr/test_case_keyword_compatibility.py -q
+          uv run --project python --locked pytest python/tests/ontology/expr/test_case_when_port_candidate.py -q
+          uv run --project python --locked pytest python/tests -q
+          git diff --exit-code
