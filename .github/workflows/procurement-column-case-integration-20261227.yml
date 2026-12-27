@@ -1,0 +1,172 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements. See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to you under the Apache License, Version 2.0.
+# http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software distributed
+# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND, either express or implied.
+
+name: Fork qualification - procurement column identity and exact widening
+on:
+  push:
+    branches: [ci/procurement-column-case-integration-20261227]
+permissions:
+  contents: read
+jobs:
+  procurement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Exact canonical procurement fixtures and independent integration probe
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git fetch --no-tags https://github.com/apache/ossie.git refs/pull/1231/head
+          test "$(git rev-parse FETCH_HEAD)" = e4bd045ef6a0aa151eed60a863a5d76bb430c2d1
+          git fetch --no-tags https://github.com/apache/ossie.git f756246ede24a68e780c164a0bbe7af6b4b8633c
+          git fetch --no-tags origin 03b57885cba33f3da51954864b67e2a16fce776f
+          mkdir -p "$RUNNER_TEMP/procurement"
+          for kind in ontology semantic_model mapping; do
+            path="examples/procurement_fulfillment.$kind.yaml"
+            target="$RUNNER_TEMP/procurement/procurement_fulfillment.$kind.yaml"
+            git show "03b57885cba33f3da51954864b67e2a16fce776f:$path" > "$target"
+            test "$(git hash-object "$target")" = "$(git rev-parse "03b57885cba33f3da51954864b67e2a16fce776f:$path")"
+          done
+          sha256sum "$RUNNER_TEMP"/procurement/*.yaml
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          from copy import deepcopy
+          from pathlib import Path
+          import hashlib
+          import os
+          import sys
+          import tempfile
+          import yaml
+          import ossie.ontology.converter.spec_to_ossie.converter as installed
+          from ossie.ontology.parser import OssieParser
+          from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+          from ossie.ontology.model import DataType
+
+          source = Path('python/src/ossie/ontology/converter/spec_to_ossie/converter.py')
+          assert source.read_bytes() == Path(installed.__file__).read_bytes()
+          print('installed source sha256', hashlib.sha256(source.read_bytes()).hexdigest(), flush=True)
+          stage = sys.argv[1]
+          folder = Path(os.environ['RUNNER_TEMP']) / 'procurement'
+          files = {kind: folder / f'procurement_fulfillment.{kind}.yaml' for kind in ('ontology','semantic_model','mapping')}
+          hashes = {kind: hashlib.sha256(p.read_bytes()).hexdigest() for kind,p in files.items()}
+          ontology, semantic, mapping = [yaml.safe_load(files[k].read_text()) for k in ('ontology','semantic_model','mapping')]
+          assert mapping['version'] == semantic['version'] == ontology['version']
+          assert mapping['ontology_ref']['name'] == ontology['name']
+          assert mapping['semantic_model_ref']['name'] == semantic['name']
+          # Preserve canonical files; adapt the legacy embedded envelope only.
+          mapping.pop('version')
+          mapping.pop('ontology_ref')
+          mapping.pop('semantic_model_ref')
+          mapping['semantic_model'] = semantic
+          ontology['ontology_mappings'] = [mapping]
+          expected = {'ordered_quantity':'ordered_qty','accepted_quantity':'accepted_qty'}
+          def children(nodes):
+              for node in nodes:
+                  yield node
+                  yield from children(node.get('children', []))
+          def nodes(doc):
+              cm = next(c for c in doc['ontology_mappings'][0]['concept_mappings'] if c['concept']=='PurchaseOrderLine')
+              return {n['relationship']:n for n in children(cm['link_mappings']) if n.get('relationship') in expected}
+          def check_identity(model):
+              om = model.ontology_mappings[0]
+              cm = next(c for c in om.concept_mappings if c.concept.name=='PurchaseOrderLine')
+              ds = next(d for d in om.semantic_model.datasets if d.name=='order_lines')
+              fields = {f.name:f for f in ds.fields}
+              def walk(items):
+                  for n in items:
+                      yield n
+                      yield from walk(n.children or [])
+              seen = {}
+              for n in walk(cm.link_mappings):
+                  if n.relationship is not None and n.relationship.name in expected:
+                      k = n.relationship.name
+                      assert n.object_mapping.expression is fields[expected[k]], (k, n.object_mapping.expression)
+                      assert fields[expected[k]].datatype is DataType.INTEGER
+                      seen[k]=n.object_mapping.expression.name
+              assert seen == expected, seen
+          def probe(spelling, bad=None, failure=None):
+              doc=deepcopy(ontology)
+              for k,n in nodes(doc).items():
+                  assert n['object_mapping']['expression'] == 'order_lines.' + expected[k]
+                  field = expected[k]
+                  n['object_mapping']['expression'] = 'order_lines.' + (field.upper() if spelling=='upper' else field.title() if spelling=='mixed' else field)
+              if bad:
+                  ds=next(d for d in doc['ontology_mappings'][0]['semantic_model']['datasets'] if d['name']=='order_lines')
+                  next(f for f in ds['fields'] if f['name']==bad)['datatype']='String'
+              with tempfile.TemporaryDirectory() as tmp:
+                  path=Path(tmp)/'embedded.yaml'
+                  path.write_text(yaml.safe_dump(doc,sort_keys=False))
+                  try:
+                      model=OssieParser().parse(path)
+                  except ValueError as e:
+                      assert failure is not None and failure in str(e), (stage, spelling,bad,e)
+                      print('EXPECTED REJECTION',stage,spelling,bad,str(e),flush=True)
+                      return
+                  assert failure is None, ('unexpected acceptance',stage,spelling,bad)
+                  check_identity(model)
+                  out=Path(tmp)/'roundtrip.yaml'
+                  out.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
+                  check_identity(OssieParser().parse(out))
+                  actual={k:n['object_mapping']['expression'] for k,n in nodes(yaml.safe_load(out.read_text())).items()}
+                  assert actual=={k:'order_lines.'+v for k,v in expected.items()},actual
+                  print('PASS field identity, Integer preservation and roundtrip',stage,spelling,flush=True)
+          if stage=='main':
+              probe('lower',failure='cannot hold')
+          elif stage=='author':
+              probe('lower',failure='cannot hold')
+              probe('upper',failure='cannot hold')
+          elif stage=='widening':
+              probe('lower')
+              probe('upper',failure='Undefined column')
+          elif stage=='combined':
+              for spelling in ('lower','upper','mixed'):
+                  probe(spelling)
+              for field in expected.values():
+                  probe('upper',bad=field,failure='cannot hold')
+          else:
+              raise AssertionError(stage)
+          assert hashes == {kind:hashlib.sha256(p.read_bytes()).hexdigest() for kind,p in files.items()}
+          PY
+      - name: Negative controls and combined actual SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          base=f756246ede24a68e780c164a0bbe7af6b4b8633c
+          author=e4bd045ef6a0aa151eed60a863a5d76bb430c2d1
+          fix=6d905f3689bc15465a3c974720c2a57f8772b661
+          git config user.name Verification
+          git config user.email verification@example.invalid
+          run_probe() {
+            git rev-parse HEAD HEAD^{tree}
+            git diff --exit-code
+            export UV_CACHE_DIR="$RUNNER_TEMP/cache-$1"
+            uv run --no-project --with ./python --with pyyaml python "$RUNNER_TEMP/probe.py" "$1"
+          }
+          git checkout --detach "$base"
+          run_probe main
+          git checkout --detach "$author"
+          run_probe author
+          git checkout --detach "$base"
+          git cherry-pick -x "$fix"
+          run_probe widening
+          git checkout --detach "$author"
+          git cherry-pick -x "$fix"
+          run_probe combined
+          git diff --check "$author" HEAD
+          uv run --with pytest --with pytest-snapshot --with jsonschema --with ./python -m pytest python/tests/ontology/spec/test_parser.py -q
