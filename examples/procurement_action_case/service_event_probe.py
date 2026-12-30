@@ -18,9 +18,11 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from pathlib import Path
 from decimal import Decimal
+from pathlib import Path
+from threading import Barrier
 
 BASE = Path(__file__).parent / 'fixtures' / 'sample_lines.json'
 ACTION = 'RequestOverReceiptReview'
@@ -50,17 +52,34 @@ class Service:
         if type(revision) is not int or revision != r['revision']: raise Rejected('STALE_REVISION')
         return r
 
-    def call(self, host, params, actor, key, revision, definition=DEFINITION, mode='sync', correlation=None, causation=None, event_fingerprint=None):
+    def _event_origin(self, actor, key, host):
+        """Route a verified delivery to its original operation inside the write transaction."""
+        rows = self.db.execute('SELECT host, metadata FROM calls WHERE actor=? AND key=?', (actor, key))
+        # A direct call can use the same key text. Only consume() records an event fingerprint.
+        origins = [origin for origin, meta in rows if json.loads(meta).get('event_fingerprint') is not None]
+        if len(origins) > 1 or (origins and origins[0] not in HOSTS):
+            raise Rejected('IDEMPOTENCY_CONFLICT')
+        return origins[0] if origins else host
+
+    def call(self, host, params, actor, key, revision, definition=DEFINITION, mode='sync', correlation=None, causation=None):
+        return self._dispatch(host, params, actor, key, revision, definition, mode, correlation, causation)
+
+    def _dispatch(self, host, params, actor, key, revision, definition, mode, correlation, causation, *, event_fingerprint=None):
         if host not in HOSTS or set(params) != {HOSTS[host], 'reason'}: raise Rejected('PARAMETER_SHAPE')
         line, reason = params[HOSTS[host]], params['reason']
         if not all(isinstance(x,str) and x.strip() for x in (line,reason,key)): raise Rejected('INVALID_INPUT')
         if definition != DEFINITION: raise Rejected('DEFINITION_CONFLICT')
         if mode not in ('sync','accepted','unknown'): raise Rejected('INVALID_MODE')
         r = self.authorize(actor,line,revision)
-        meta = dict(revision=revision, definition=definition, correlation=correlation or key, causation=causation or key, event_fingerprint=event_fingerprint, action=ACTION, host=host, actor=actor)
-        fp = hashlib.sha256(json.dumps([line,reason,meta],sort_keys=True).encode()).hexdigest()
         self.db.execute('BEGIN IMMEDIATE')
         try:
+            if event_fingerprint is not None:
+                host = self._event_origin(actor, key, host)
+            # Keep the original host in the call fingerprint and recheck the entire incoming event.
+            meta = dict(revision=revision, definition=definition, correlation=correlation or key,
+                        causation=causation or key, event_fingerprint=event_fingerprint,
+                        action=ACTION, host=host, actor=actor)
+            fp = hashlib.sha256(json.dumps([line, reason, meta], sort_keys=True).encode()).hexdigest()
             old = self.db.execute('SELECT fingerprint,id FROM calls WHERE actor=? AND host=? AND key=?',(actor,host,key)).fetchone()
             if old:
                 if old[0] != fp: raise Rejected('IDEMPOTENCY_CONFLICT')
@@ -74,7 +93,11 @@ class Service:
             self.db.execute('COMMIT')
         except BaseException:
             self.db.execute('ROLLBACK'); raise
-        if mode != 'sync': return {'status':mode,'key':key}  # no success publication yet
+        if mode != 'sync':
+            result = {'status': mode, 'key': key}
+            if event_fingerprint is not None:
+                result['origin_host'] = host
+            return result  # no success publication yet
         return self.confirm(host,actor,key,revision)
 
     def confirm(self,host,actor,key,revision):
@@ -106,7 +129,11 @@ class Service:
         except ValueError: raise Rejected('EVENT_TIME')
         if event['id']==event['causation']: raise Rejected('EVENT_LOOP')
         key='event:'+event['source']+':'+event['id']
-        return self.call(host,{HOSTS[host]:event['subject'],'reason':event['reason']},actor,key,event['object_revision'],mode=mode,correlation=event['correlation'],causation=event['id'],event_fingerprint=hashlib.sha256(json.dumps(event,sort_keys=True).encode()).hexdigest())
+        params = {HOSTS[host]: event['subject'], 'reason': event['reason']}
+        return self._dispatch(
+            host, params, actor, key, event['object_revision'], DEFINITION, mode, event['correlation'], event['id'],
+            event_fingerprint=hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest(),
+        )
 
     def publish(self,send):
         # At-least-once: a crash after send but before marking can redeliver same ID.
@@ -137,6 +164,89 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.counts(),(0,0,0))
     def test_event_duplicate(self):
         self.assertEqual(self.consume(),self.consume()); self.assertEqual(self.counts(),(1,1,1))
+
+    def test_event_replay_preserves_review_and_published_event(self):
+        first = self.consume('semantic')
+        sent = []
+        self.s.publish(sent.append)
+        self.assertEqual(self.consume('ontology'), first)
+        self.s.publish(sent.append)
+        self.assertEqual(self.counts(), (1, 1, 1))
+        self.assertEqual(self.s.db.execute('SELECT line, id, state FROM reviews').fetchall(),
+                         [('B', first['request_id'], 'pending')])
+        self.assertEqual(self.s.db.execute('SELECT host FROM calls').fetchall(), [('semantic',)])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((sent[0]['type'], sent[0]['request_id'], sent[0]['causation']),
+                         ('OverReceiptReviewRequested', first['request_id'], 'e1'))
+        line = next(r for r in self.s.lines if r['line_id'] == 'B')
+        self.assertEqual((line['ordered_qty'], line['accepted_qty']), (50, 55))
+
+    def test_cross_host_event_conflicts_and_revocation(self):
+        self.consume('ontology')
+        for change in ({'subject': 'E'}, {'reason': 'changed'}, {'time': '2026-12-27T12:01:00+08:00'},
+                       {'correlation': 'changed'}, {'causation': 'changed'}):
+            with self.subTest(change=change), self.assertRaisesRegex(Rejected, 'IDEMPOTENCY_CONFLICT'):
+                self.consume('semantic', **change)
+        with self.assertRaisesRegex(Rejected, 'OPEN_REVIEW_EXISTS'):
+            self.consume('semantic', id='another-event')
+        self.s.scope['second-buyer'] = {'V01'}
+        with self.assertRaisesRegex(Rejected, 'OPEN_REVIEW_EXISTS'):
+            self.consume('semantic', actor='second-buyer')
+        with self.assertRaisesRegex(Rejected, 'STALE_REVISION'):
+            self.consume('semantic', object_revision=2)
+        with self.assertRaisesRegex(Rejected, 'EVENT_SOURCE'):
+            self.consume('semantic', source='other')
+        self.s.scope.clear()
+        with self.assertRaisesRegex(Rejected, 'FORBIDDEN'):
+            self.consume('semantic')
+        self.assertEqual(self.counts(), (1, 1, 1))
+
+    def test_direct_key_does_not_claim_or_mask_an_event(self):
+        key = 'event:local.receiving:e1'
+        manual = self.invoke('semantic', line='E', key=key)
+        event = self.consume('ontology')
+        self.assertNotEqual(manual['request_id'], event['request_id'])
+        self.assertEqual(self.consume('semantic'), event)
+        self.assertEqual(self.invoke('semantic', line='E', key=key), manual)
+        with self.assertRaisesRegex(Rejected, 'IDEMPOTENCY_CONFLICT'):
+            self.invoke('ontology', key=key)
+        self.assertEqual(self.s.confirm('semantic', 'buyer', key, 1), manual)
+        self.assertEqual(self.s.confirm('ontology', 'buyer', key, 1), event)
+        self.assertEqual(self.counts(), (2, 2, 2))
+
+    def test_ambiguous_legacy_event_routes_fail_closed(self):
+        # Older versions could accept the same event ID for two different subjects.
+        self.consume('semantic')
+        path = self.path.with_name('legacy.db')
+        legacy = Service(path)
+        try:
+            legacy.consume('ontology', self.event(subject='E'), 'buyer', 'local.receiving')
+        finally:
+            legacy.close()
+        self.s.db.execute('ATTACH DATABASE ? AS legacy', (str(path),))
+        for table in ('reviews', 'calls', 'outbox'):
+            self.s.db.execute(f'INSERT INTO {table} SELECT * FROM legacy.{table}')
+        for host, subject in (('semantic', 'B'), ('ontology', 'E')):
+            with self.subTest(host=host), self.assertRaisesRegex(Rejected, 'IDEMPOTENCY_CONFLICT'):
+                self.consume(host, subject=subject)
+        self.assertEqual(self.counts(), (2, 2, 2))
+
+    def test_concurrent_deliveries_choose_one_host(self):
+        ready = Barrier(2)
+
+        def deliver(host):
+            service = Service(self.path)
+            try:
+                ready.wait(timeout=5)
+                return service.consume(host, self.event(), 'buyer', 'local.receiving')
+            finally:
+                service.close()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            semantic, ontology = workers.map(deliver, ('semantic', 'ontology'))
+        self.assertEqual(semantic, ontology)
+        self.assertEqual(self.counts(), (1, 1, 1))
+
     def test_event_direct_no_double_write(self):
         self.invoke()
         with self.assertRaisesRegex(Rejected,'OPEN_REVIEW_EXISTS'): self.consume()
