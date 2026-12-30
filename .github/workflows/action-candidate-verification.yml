@@ -15,6 +15,7 @@ jobs:
         with:
           ref: 2caa94136ebc9fc0018addfd0e7ca2e889d15a79
           persist-credentials: false
+          fetch-depth: 2
       - name: Source identity
         run: |
           git rev-parse HEAD
@@ -33,28 +34,63 @@ jobs:
         run: uv run --no-project --with fastapi==0.141.1 --with httpx==0.28.1 python examples/procurement_action_case/service_event_http_test.py -v
       - name: Rebuild the complete synthetic case offline
         run: |
-          uv run --no-project --with pyyaml python examples/procurement_action_case/build_fixtures.py
+          uv run --no-project --with pyyaml==6.0.4 python examples/procurement_action_case/build_fixtures.py
           git diff --exit-code -- examples/procurement_action_case/fixtures examples/procurement_action_case/source_manifest.json
           cmp core-spec/ossie-schema.json examples/procurement_action_case/schema/ossie-schema.json
           cmp ontology/ontology.json examples/procurement_action_case/schema/ontology.json
           cmp ontology/mapping.json examples/procurement_action_case/schema/mapping.json
       - name: Verify six original case documents
-        run: uv run --no-project --with pyyaml python validation/tests/fixtures/procurement_actions/verify_fixture_identity.py
-      - name: Full official validator with candidate
-        run: make test-validation
+        run: uv run --no-project --with pyyaml==6.0.4 python validation/tests/fixtures/procurement_actions/verify_fixture_identity.py
+      - name: Compare the original merge-key test on the parent and PR with unpinned PyYAML
+        run: |
+          test "$(git rev-parse HEAD^)" = "ecc566fb9279495831cabd837e9053b4e96cb289"
+          git diff --exit-code HEAD^ HEAD -- validation python/src/ossie/_loading.py
+          mkdir -p "$RUNNER_TEMP/baseline"
+          git archive HEAD^ validation python/src/ossie/_loading.py | tar -x -C "$RUNNER_TEMP/baseline"
+          uv run --no-project --with 'pyyaml>=6.0.3' --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python - <<'PY'
+          import os, subprocess, sys, yaml
+          from pathlib import Path
+          print('Unpinned PyYAML', yaml.__version__)
+          outcomes = []
+          for label, root in [('parent', Path(os.environ['RUNNER_TEMP']) / 'baseline'), ('PR', Path.cwd())]:
+              test = 'UniqueKeyLoaderTest.test_allows_repeated_merge_keys'
+              result = subprocess.run([sys.executable, 'validation/test_validate.py', test, '-v'],
+                                      cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              print(label, result.returncode, result.stdout)
+              if result.returncode:
+                  # Only the known apache/ossie#1039 comparison is expected in this diagnostic.
+                  assert result.returncode == 1 and 'FAIL: test_allows_repeated_merge_keys' in result.stdout
+                  assert 'self.assertEqual(loaded, yaml.safe_load(content))' in result.stdout
+              outcomes.append(result.returncode)
+          assert outcomes[0] == outcomes[1], outcomes
+          PY
+      - name: Verify the SDK-locked PyYAML and the parent merge-key test
+        run: |
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python - <<'PY'
+          import tomllib, yaml, sqlglot
+          from pathlib import Path
+          packages = tomllib.loads(Path('python/uv.lock').read_text())['package']
+          assert {p['version'] for p in packages if p['name'] == 'pyyaml'} == {yaml.__version__} == {'6.0.4'}
+          print('Locked PyYAML', yaml.__version__, 'sqlglot', sqlglot.__version__)
+          PY
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python "$RUNNER_TEMP/baseline/validation/test_validate.py" UniqueKeyLoaderTest.test_allows_repeated_merge_keys -v
+      - name: Full candidate validator with SDK-locked PyYAML
+        run: |
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python validation/test_validate.py
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' --with pytest -m pytest validation/tests/
       - name: Author draft Actions tests
-        run: uv run --no-project --with pytest --with pyyaml --with jsonschema --with sqlglot -m pytest validation/tests/test_actions.py -v
+        run: uv run --no-project --with pytest --with pyyaml==6.0.4 --with jsonschema --with sqlglot -m pytest validation/tests/test_actions.py -v
       - name: Canonical examples
         run: make validate
       - name: Both procurement hosts and both Actions bindings
         run: |
-          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.yaml --schema ontology/ontology.json
-          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.semantic_model.yaml
-          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.actions.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.actions.yaml --schema core-spec/actions.json
-          uv run --no-project validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.binding.mock.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.yaml --schema ontology/ontology.json
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python validation/validate.py validation/tests/fixtures/procurement_actions/procurement.semantic_model.yaml
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.actions.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.actions.yaml --schema core-spec/actions.json
+          uv run --no-project --with pyyaml==6.0.4 --with 'jsonschema>=4.26.0' --with 'sqlglot>=30.29.0' python validation/validate.py validation/tests/fixtures/procurement_actions/procurement.ontology.binding.mock.yaml validation/tests/fixtures/procurement_actions/procurement.semantic.binding.mock.yaml --schema core-spec/binding.json
       - name: Local target schemas, failures, idempotency and receipt isolation
         run: |
-          uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/check_contract.py
-          uv run --no-project --with pyyaml --with jsonschema --with referencing python -m unittest discover -s examples/procurement_action_case -p 'test_*.py' -v
+          uv run --no-project --with pyyaml==6.0.4 --with jsonschema --with referencing python examples/procurement_action_case/check_contract.py
+          uv run --no-project --with pyyaml==6.0.4 --with jsonschema --with referencing python -m unittest discover -s examples/procurement_action_case -p 'test_*.py' -v
       - name: Simulate both hosts and preserve the real-service boundary
-        run: uv run --no-project --with pyyaml --with jsonschema --with referencing python examples/procurement_action_case/simulator.py
+        run: uv run --no-project --with pyyaml==6.0.4 --with jsonschema --with referencing python examples/procurement_action_case/simulator.py
