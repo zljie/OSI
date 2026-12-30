@@ -1,8 +1,8 @@
 # Isolated fork verification only; not an upstream workflow contribution.
-name: Action candidate concepts verification
+name: Fork verification of procurement event replay
 on:
   push:
-    branches: [ci/action-validator-concepts-20261213]
+    branches: [ci/verify-action-event-replay-20261230]
 permissions:
   contents: read
 jobs:
@@ -13,17 +13,24 @@ jobs:
       - name: Checkout candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 2caa94136ebc9fc0018addfd0e7ca2e889d15a79
           persist-credentials: false
       - name: Source identity
         run: |
           git rev-parse HEAD
           git rev-parse HEAD^{tree}
+          test "$(git rev-parse HEAD)" = "2caa94136ebc9fc0018addfd0e7ca2e889d15a79"
+          test "$(git rev-parse HEAD^{tree})" = "a42494989dd4a56276bbdc727690e088dbf1ada9"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.19"
+      - name: Check cross-host event handling in SQLite
+        run: python examples/procurement_action_case/service_event_probe.py -v
+      - name: Exercise both in-process HTTP delivery orders and outcome isolation
+        run: uv run --no-project --with fastapi==0.141.1 --with httpx==0.28.1 python examples/procurement_action_case/service_event_http_test.py -v
       - name: Rebuild the complete synthetic case offline
         run: |
           uv run --no-project --with pyyaml python examples/procurement_action_case/build_fixtures.py
