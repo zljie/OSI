@@ -50,9 +50,36 @@ review in this local policy. Approval and rejection by an approver are not imple
 | Withdraw wire name | `review_request_id` | `review_request_id` |
 | Rule expression | core Expression Object | ontology expression string |
 
-The two declarations are separate operation identities over shared business data.
-A second host cannot borrow the first host's receipt. If a pending review already
-exists for the line, the second operation reaches the business guard and is rejected.
+Direct calls have separate operation identities over shared business data. A second
+host cannot borrow the first host's receipt. If a pending review already exists for
+the line, a new request reaches the business guard and is rejected.
+
+## Replay a receiving event through either host
+
+The separate SQLite probe accepts the same `OverReceiptDetected` event through
+`/events/semantic` and `/events/ontology`. Both map the subject to the same review
+request in this example. After checking the source, caller's current supplier scope
+and line revision, the probe locates the original host by caller, source and event ID
+inside the write transaction. It checks the full event and operation fingerprint
+before using that host for read-back. Direct calls and `/outcomes/{host}` stay
+host-specific, even when a manual key looks like an event key.
+
+For line B, either delivery order returns the same request ID with one pending
+review, one logical `OverReceiptReviewRequested` and unchanged quantities of 50
+ordered and 55 accepted. A different event ID must pass the ordinary business
+guard. Conflicting content or ambiguous event history fails with
+`IDEMPOTENCY_CONFLICT`. Responses marked `accepted` or `unknown` include
+`origin_host` and `key` for a subsequent outcome check. Publication waits for
+confirmed read-back. Transport retries can still deliver the same outbox ID again.
+
+Run the probe and the optional in-process HTTP tests from this directory. The
+probe uses the standard library. The HTTP tests also require FastAPI and HTTPX.
+Both use temporary local databases, simulated authority and no external broker.
+
+```sh
+python service_event_probe.py -v
+python service_event_http_test.py -v
+```
 
 ## Reproduce the standalone local case
 
@@ -114,7 +141,7 @@ for arbitrary JSON Schema or a general ontology expression evaluator.
 
 ## Execution limits
 
-The lock and idempotency store are in-memory and last one process only. There is no
+In `simulator.py` the lock and idempotency store are in-memory and last one process only. There is no
 durable retention, multi-process atomicity, authenticated network caller, production
 transaction, real MCP transport or real procurement state read-back. The target URL
 under `example.com` is a placeholder. Governance and security metadata are not

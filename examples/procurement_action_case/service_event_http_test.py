@@ -66,6 +66,50 @@ class HTTPTests(unittest.TestCase):
         r=self.client.post('/actions/ontology',json=self.body('ontology','unknown'),headers=self.buyer); self.assertEqual(r.status_code,202); self.assertEqual(self.counts(),(1,1,0)); r=self.client.post('/outcomes/ontology',json={'key':'k','revision':1},headers=self.buyer); self.assertEqual(r.status_code,200); self.assertEqual(self.counts(),(1,1,1))
     def test_event_duplicate_over_http(self):
         b={'event':self.event()}; a=self.client.post('/events/ontology',json=b,headers=self.receiving); c=self.client.post('/events/ontology',json=b,headers=self.receiving); self.assertEqual(a.status_code,200); self.assertEqual(a.json(),c.json()); self.assertEqual(self.counts(),(1,1,1))
+
+    def assert_event_replay(self, first, second):
+        body = {'event': self.event()}
+        original = self.client.post(f'/events/{first}', json=body, headers=self.receiving)
+        replay = self.client.post(f'/events/{second}', json=body, headers=self.receiving)
+        self.assertEqual((original.status_code, replay.status_code), (200, 200))
+        self.assertEqual(original.json()['review_status'], 'pending')
+        self.assertEqual(replay.json(), original.json())
+        changed = {'event': {**self.event(), 'reason': 'changed'}}
+        conflict = self.client.post(f'/events/{second}', json=changed, headers=self.receiving)
+        self.assertEqual((conflict.status_code, conflict.json()['detail']), (409, 'IDEMPOTENCY_CONFLICT'))
+        self.assertEqual(self.counts(), (1, 1, 1))
+
+    def test_semantic_then_ontology_event(self):
+        self.assert_event_replay('semantic', 'ontology')
+
+    def test_ontology_then_semantic_event(self):
+        self.assert_event_replay('ontology', 'semantic')
+
+    def test_async_replay_points_to_original_outcome(self):
+        for host, mode in (('ontology', 'accepted'), ('semantic', 'unknown')):
+            body = {'event': self.event(), 'mode': mode}
+            response = self.client.post(f'/events/{host}', json=body, headers=self.receiving)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json(), {'status': mode, 'key': 'event:local.receiving:event-http',
+                                               'origin_host': 'ontology'})
+        query = {'key': response.json()['key'], 'revision': 1}
+        wrong = self.client.post('/outcomes/semantic', json=query, headers=self.buyer)
+        self.assertEqual((wrong.status_code, wrong.json()['detail']), (409, 'OUTCOME_UNKNOWN'))
+        self.assertEqual(self.counts(), (1, 1, 0))
+        confirmed = self.client.post('/outcomes/ontology', json=query, headers=self.buyer)
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()['review_status'], 'pending')
+        self.assertEqual(self.counts(), (1, 1, 1))
+
+    def test_direct_calls_and_outcomes_stay_host_scoped(self):
+        for host, status in (('semantic', 200), ('ontology', 409)):
+            result = self.client.post(f'/actions/{host}', json=self.body(host), headers=self.buyer)
+            self.assertEqual(result.status_code, status)
+        self.assertEqual(result.json()['detail'], 'OPEN_REVIEW_EXISTS')
+        wrong = self.client.post('/outcomes/ontology', json={'key': 'k', 'revision': 1}, headers=self.buyer)
+        self.assertEqual((wrong.status_code, wrong.json()['detail']), (409, 'OUTCOME_UNKNOWN'))
+        self.assertEqual(self.counts(), (1, 1, 1))
+
     def test_missing_authority(self):
         self.assertEqual(self.client.post('/actions/semantic',json=self.body()).status_code,401); self.assertEqual(self.client.post('/events/semantic',json={'event':self.event()},headers=self.buyer).status_code,401); self.assertEqual(self.counts(),(0,0,0))
     def test_wrong_event_source(self):
